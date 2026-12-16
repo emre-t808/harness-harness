@@ -181,12 +181,13 @@ function parseSignalBlock(lines) {
     }
   }
 
-  // Phase 8: validate content_includes as a compilable regex
-  if (signal.expect && signal.expect.content_includes) {
+  // Phase 8: validate content_includes / content_excludes as compilable regexes
+  for (const key of ['content_includes', 'content_excludes']) {
+    if (!signal.expect?.[key]) continue;
     try {
-      new RegExp(signal.expect.content_includes);
+      new RegExp(signal.expect[key]);
     } catch (err) {
-      console.warn(`Invalid content_includes regex: ${signal.expect.content_includes} — ${err.message}`);
+      console.warn(`Invalid ${key} regex: ${signal.expect[key]} — ${err.message}`);
       return null;
     }
   }
