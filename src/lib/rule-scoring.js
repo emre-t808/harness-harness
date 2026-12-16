@@ -41,8 +41,10 @@ export function scoreRuleCompliance(traceEvents, injectedRules) {
  * Evaluate all behavioral_signals for one rule against the session's events.
  * Returns which outcome classes any signal produced:
  *   fired      — at least one signal's trigger matched (the rule was applicable)
- *   violated   — an expect.absent trigger fired, or a file_not_modified guard was breached
- *   behavioral — a present / sibling / preceded_by_read / file_not_modified expectation was met
+ *   violated   — an expect.absent trigger fired, a content_excludes pattern was written,
+ *                or a file_not_modified guard was breached
+ *   behavioral — a present / sibling / preceded_by_read / file_not_modified / content_excludes
+ *                expectation was met
  *   content    — a content_includes expectation was met
  */
 function evaluateSignals(traceEvents, signals) {
@@ -65,6 +67,10 @@ function evaluateSignals(traceEvents, signals) {
       // Trigger marks applicability only; no expectation to meet.
     } else if (expect.content_includes) {
       if (checkContentIncludes(triggerEvents, expect.content_includes)) out.content = true;
+    } else if (expect.content_excludes) {
+      const verdict = checkContentExcludes(triggerEvents, expect.content_excludes);
+      if (verdict === 'found') out.violated = true;
+      else if (verdict === 'clean') out.behavioral = true;
     } else if (expect.sibling_file_touched) {
       if (checkSiblingFileTouched(traceEvents, triggerEvents, expect.sibling_file_touched)) out.behavioral = true;
     } else if (expect.preceded_by_read) {
@@ -146,6 +152,29 @@ function detectPreventedMistake(traceEvents, ruleId) {
  * Decode base64 response_snippet fields and test whether the regex matches.
  * Only Edit/Write events carry snippets.
  */
+function writtenSnippets(triggerEvents) {
+  return triggerEvents
+    .filter(evt => (evt.tool === 'Edit' || evt.tool === 'Write') && evt.response_snippet)
+    .map(evt => Buffer.from(evt.response_snippet, 'base64').toString('utf8'));
+}
+
+/**
+ * The opposite of content_includes: every write must be free of the pattern
+ * (case-insensitive), so one bad file is not hidden by a clean one.
+ * 'unknown' (no readable content, or a bad pattern) earns no credit.
+ */
+function checkContentExcludes(triggerEvents, regexStr) {
+  let regex;
+  try {
+    regex = new RegExp(regexStr, 'i');
+  } catch {
+    return 'unknown';
+  }
+  const snippets = writtenSnippets(triggerEvents);
+  if (snippets.length === 0) return 'unknown';
+  return snippets.some(s => regex.test(s)) ? 'found' : 'clean';
+}
+
 function checkContentIncludes(triggerEvents, regexStr) {
   let regex;
   try {
@@ -153,22 +182,7 @@ function checkContentIncludes(triggerEvents, regexStr) {
   } catch {
     return false;
   }
-
-  for (const evt of triggerEvents) {
-    if (evt.tool !== 'Edit' && evt.tool !== 'Write') continue;
-    if (!evt.response_snippet) continue;
-
-    let snippet;
-    try {
-      snippet = Buffer.from(evt.response_snippet, 'base64').toString('utf8');
-    } catch {
-      continue;
-    }
-
-    if (regex.test(snippet)) return true;
-  }
-
-  return false;
+  return writtenSnippets(triggerEvents).some(s => regex.test(s));
 }
 
 function checkSiblingFileTouched(allEvents, triggerEvents, siblingGlob) {

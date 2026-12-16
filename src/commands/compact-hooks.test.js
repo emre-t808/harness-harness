@@ -48,7 +48,13 @@ function runPreCompact(payload) {
   delete env.HH_CLIENT;
   delete env.CLAUDE_SESSION_ID;
   const hook = path.join(projectDir, '.claude', 'hooks', 'hh-pre-compact.sh');
-  execFileSync('bash', [hook], { input: JSON.stringify(payload), env, stdio: ['pipe', 'pipe', 'pipe'] });
+  try {
+    execFileSync('bash', [hook], { input: JSON.stringify(payload), env, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (err) {
+    // The hook exits before it reads stdin in a project without .harness, so writing the payload
+    // can hit a closed pipe. That is the parent's write failing, not the hook: its status is 0.
+    if (err.code !== 'EPIPE' || err.status !== 0) throw err;
+  }
 }
 
 function loggedEvents() {

@@ -207,8 +207,38 @@ describe('scoreRuleCompliance — content_includes signal (Phase 8)', () => {
   });
 });
 
-describe('rule-registry — invalid content_includes regex', () => {
-  it('rejects signal with unparseable regex at parse time', async () => {
+// A style rule is broken by what a file says. content_includes passes when ANY write matches,
+// so "no junk phrases" written as a negative lookahead would pass a session with one clean file.
+describe('scoreRuleCompliance — content_excludes signal', () => {
+  const write = (text, file = 'docs/a.md') => ({
+    tool: 'Write', files_touched: [file], referenced_context: [],
+    ...(text !== null && { response_snippet: Buffer.from(text, 'utf8').toString('base64') }),
+  });
+  const score = (events, pattern = 'without further ado') => scoreRuleCompliance(events, [{
+    id: 'STYLE-1', text: '',
+    behavioral_signals: [{ trigger: { tool: ['Write', 'Edit'], file_glob: 'docs/**/*.md' }, expect: { content_excludes: pattern } }],
+  }])['STYLE-1'];
+
+  it('clean writes are behavioural compliance, not verified content: absence proves less than presence', () => {
+    assert.deepEqual(score([write('Plain text.'), write('More.', 'docs/sub/b.md')]), { score: 0.5, evidence: 'behavioral-compliance' });
+  });
+
+  it('one bad write violates the rule, whatever its case and however many clean ones surround it', () => {
+    assert.deepEqual(score([write('Plain.'), write('Without Further Ado, the plan.'), write('Plain.')]), { score: 0, evidence: 'violated' });
+  });
+
+  it('a bad phrase in a file outside the trigger does not count', () => {
+    assert.deepEqual(score([write('without further ado', 'src/a.md')]), { score: null, evidence: 'not-applicable' });
+  });
+
+  it('earns no credit when the content was not recorded or the pattern is broken', () => {
+    assert.equal(score([write(null)]).evidence, 'applicable-unmet');
+    assert.equal(score([write('Plain.')], '[unclosed').evidence, 'applicable-unmet');
+  });
+});
+
+describe('rule-registry — invalid content regex', () => {
+  for (const key of ['content_includes', 'content_excludes']) it(`rejects a ${key} signal with unparseable regex at parse time`, async () => {
     const { parseRulesYaml } = await import('./rule-registry.js');
     const yaml = `rules:
   BAD-001:
@@ -217,7 +247,7 @@ describe('rule-registry — invalid content_includes regex', () => {
       - trigger:
           tool: [Edit]
         expect:
-          content_includes: "[unclosed"
+          ${key}: "[unclosed"
 `;
     const origWarn = console.warn;
     console.warn = () => {};
