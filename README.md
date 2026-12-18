@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="Harness Harness logo: two H's, one turned a quarter, woven over and under like harness straps" width="120" height="120">
+  </picture>
+</p>
+
 # Harness Harness
 
 **The self-improving agentic harness for Claude Code (which is a harness for Claude LLM).**

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none" stroke-width="10" role="img" aria-labelledby="hh-title">
+  <title id="hh-title">Harness Harness</title>
+  <!-- Two H's, one turned a quarter, woven over and under like harness straps. -->
+  <path stroke="#FFFFFF" d="M28 8V60.5M28 75.5V88M68 8V20.5M68 35.5V88M28 48H40.5M55.5 48H68"/>
+  <path stroke="#FF5412" d="M8 28H20.5M35.5 28H88M8 68H60.5M75.5 68H88M48 28V68"/>
+</svg>
