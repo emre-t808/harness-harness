@@ -185,7 +185,7 @@ An agent saying "done, tests pass" is not evidence. A receipt is: checks you app
 
 The agent sees the same status at your next prompt, with the failing check ids and commands but never their output. Approvals and receipts live in `.git/harness-receipts/`, shared by the clone's worktrees and never committed.
 
-**Limits.** The approval guard is a deterrent, not a security boundary: an agent runs as the same user as you. Checks run without a sandbox, with your rights. Gitignored files are outside the revision, so pin the ones a check depends on. So are the target of a symlink that points out of the repository, and a file created and removed again while a check runs. A check that writes to a tracked file proves nothing and ends `inconclusive`; let it write to an ignored folder. To turn it off, remove the setting, run `init --force` again and delete `.git/harness-receipts/`.
+**Limits.** The approval guard is a deterrent, not a security boundary: an agent runs as the same user as you. Checks run without a sandbox, with your rights. Gitignored files are outside the revision, so pin the ones a check depends on. So are the target of a symlink that points out of the repository, and a file or folder that is created and removed, or renamed away and back, while a check runs. A check that writes to a tracked file proves nothing and ends `inconclusive`; let it write to an ignored folder. To turn it off, remove the setting, run `init --force` again and delete `.git/harness-receipts/`.
 
 ## What Gets Created
 

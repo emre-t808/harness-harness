@@ -151,25 +151,32 @@ export function tryRevision(projectDir) {
   }
 }
 
+/** Not the change time: `npm ci` re-applies modes, which moves it with no write. */
+function statStamp(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? [stat.ino, stat.size, stat.mode, stat.mtimeNs].join(' ') : 'absent';
+}
+
 function stampTree(root, excluded, depth) {
   const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0');
   return files.filter((p) => p && !excluded.some((prefix) => p.startsWith(prefix))).map((p) => {
     const absolute = path.join(root, p);
-    const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
-    if (!stat) return `${p}\0-`;
-    if (!stat.isDirectory()) return `${p}\0${stat.ino}\0${stat.ctimeNs}`;
     const nested = depth < MAX_GITLINK_DEPTH && fs.existsSync(path.join(absolute, '.git'));
-    return `${p}\0${nested ? stampTree(absolute, [], depth + 1) : ''}`;
+    if (nested) return `${p}\0${stampTree(absolute, [], depth + 1)}`;
+    const isFolder = fs.statSync(absolute, { throwIfNoEntry: false })?.isDirectory();
+    return `${p}\0${isFolder ? '' : statStamp(absolute)}`;
   }).join('\0');
 }
 
 /**
  * Whether any file was written, even if its content was put back afterwards: an
  * edit undone while a check runs leaves the fingerprint equal, but not the
- * change times. Files created and removed again in between leave no trace here.
+ * modification times. `pins` are added because they may be gitignored. A path
+ * renamed away and back, or created and removed again, leaves no trace here.
  */
-export function writeStamp(projectDir) {
-  return hashCanonical(stampTree(repoRoot(projectDir), excludedPrefixes(projectDir), 0));
+export function writeStamp(projectDir, pins = []) {
+  const pinned = pins.map((p) => statStamp(path.join(projectDir, p))).join('\0');
+  return hashCanonical([stampTree(repoRoot(projectDir), excludedPrefixes(projectDir), 0), pinned]);
 }
 
 /** Every worktree of the clone that has a branch checked out. Git allows a

@@ -146,18 +146,18 @@ async function waitForPredecessors(dir, predecessors, stop) {
   }
 }
 
-function tryStamp(projectDir) {
-  try { return writeStamp(projectDir); } catch { return null; }
+function tryStamp(projectDir, pins) {
+  try { return writeStamp(projectDir, pins); } catch { return null; }
 }
 
 async function runChecks(projectDir, { spec, observed, receipt }, stop) {
   // Taken before the first fingerprint and after every later one, so a write in between shows.
-  const stamp = tryStamp(projectDir);
+  const stamp = tryStamp(projectDir, spec.pins);
   const unchanged = () => {
     receipt.revision.fingerprintAtEnd = tryRevision(projectDir).fingerprint;
     return receipt.revision.fingerprintAtEnd === receipt.revision.fingerprint
       && observeCheckSet(projectDir, spec).checkSetHash === observed.checkSetHash
-      && stamp !== null && tryStamp(projectDir) === stamp;
+      && stamp !== null && tryStamp(projectDir, spec.pins) === stamp;
   };
   if (!unchanged()) return 'revision-changed'; // edited while waiting for the previous run
   for (const [i, check] of spec.checks.entries()) {

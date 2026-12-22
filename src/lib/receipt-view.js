@@ -3,7 +3,7 @@
  * Read-only: it never runs a check and never rewrites a receipt.
  */
 
-import { tryRevision } from './receipt-revision.js';
+import { repoRoot, tryRevision } from './receipt-revision.js';
 import { isSameTarget } from './receipt-verify.js';
 import { visible } from './receipt-redact.js';
 import {
@@ -21,7 +21,7 @@ function staleReasons(receipt, { revision, observed, approval }) {
   const { checkSet } = receipt;
   const pinsNow = new Map(observed.pins.map((p) => [p.path, p.sha256]));
   const reasons = [];
-  if (receipt.revision.fingerprint !== revision.fingerprint) reasons.push('revision');
+  if (revision.fingerprint === null || receipt.revision.fingerprint !== revision.fingerprint) reasons.push('revision');
   if (checkSet.specHash !== observed.specHash) reasons.push('check-set');
   if ((checkSet.approval?.approvalHash ?? null) !== (approval?.approvalHash ?? null)) reasons.push('approval');
   if (checkSet.pins.some((p) => pinsNow.has(p.path) && pinsNow.get(p.path) !== p.sha256)) reasons.push('pin');
@@ -47,7 +47,10 @@ export function viewTask(projectDir, taskId, revision = tryRevision(projectDir))
   const spec = requireSpec(projectDir, taskId);
   const dir = taskDir(projectDir, taskId);
   const now = { revision, observed: observeCheckSet(projectDir, spec), approval: loadApproval(dir) };
-  const { receipts, unreadable } = listReceipts(dir);
+  const { receipts: stored, unreadable } = listReceipts(dir);
+  // A run on another worktree's code says nothing yet about this one.
+  const here = repoRoot(projectDir);
+  const receipts = stored.filter((r) => r.run.state === 'finished' || r.run.worktree === here);
   const verdict = decide(receipts, now);
   if (verdict.effectiveStatus === 'verified' && unreadable.length) {
     // The unreadable one may be a failure on this very revision.

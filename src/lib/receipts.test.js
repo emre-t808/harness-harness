@@ -538,6 +538,18 @@ describe('review findings: never verified without proof', { concurrency: 4 }, ()
     assert.throws(() => computeRevision(p.dir), /not a git checkout/);
   });
 
+  scenario('an undone edit to a pinned, gitignored file is noticed', {}, async (p) => {
+    p.write('.gitignore', 'data.txt\n');
+    p.write('data.txt', 'bad');
+    p.addTask(specOf('aba', [inline('sees-good', "const fs = require('fs'); fs.writeFileSync('data.txt', 'good'); fs.writeFileSync('data.txt', 'bad')")], { pins: ['data.txt'] }));
+    assert.equal((await p.verify('aba')).receipt.status, 'unverified');
+  });
+
+  scenario('a check may re-apply a mode, as npm ci does', {}, async (p) => {
+    p.addTask(specOf('chmods', [inline('same-mode', "const fs = require('fs'); fs.chmodSync('brief.mjs', fs.statSync('brief.mjs').mode)")]));
+    assert.equal((await p.verify('chmods')).receipt.status, 'verified');
+  });
+
   scenario('repository config cannot hide an edit', {}, async (p) => {
     p.git('config', 'core.fileMode', 'false');
     p.git('config', 'core.trustctime', 'false');
@@ -546,9 +558,12 @@ describe('review findings: never verified without proof', { concurrency: 4 }, ()
     const afterMode = computeRevision(p.dir);
     assert.equal(afterMode.dirty, true, 'mode change');
     const file = p.path('check-brief.mjs');
-    const { atime, mtime } = fs.statSync(file);
+    const old = new Date('2026-12-01T00:00:00Z'); // not as fresh as the index, or git reads the content anyway
+    fs.utimesSync(file, old, old);
+    p.git('update-index', '--refresh', '-q', 'check-brief.mjs');
+    await sleep(1100); // git compares change times in whole seconds
     fs.writeFileSync(file, p.read('check-brief.mjs').replace('? 0 : 1', '? 0 : 0'));
-    fs.utimesSync(file, atime, mtime);
+    fs.utimesSync(file, old, old);
     assert.notEqual(computeRevision(p.dir).fingerprint, afterMode.fingerprint, 'same size, restored mtime');
   });
 
@@ -597,7 +612,7 @@ describe('review findings: failures and text', { concurrency: 4 }, () => {
     const { code, receipt } = await p.verify(TASK);
     assert.deepEqual([code, receipt.status, receipt.reasons], [0, 'unverified', ['revision-unknown']]);
     const view = await p.view(TASK);
-    assert.deepEqual([view.effectiveStatus, view.reasons], ['unverified', ['revision-unknown']]);
+    assert.deepEqual([view.effectiveStatus, view.reasons, view.current], ['unverified', ['revision-unknown'], false]);
   });
 
   scenario('a check that throws on start does not lose an earlier failure', {}, async (p) => {
@@ -628,6 +643,9 @@ describe('review findings: failures and text', { concurrency: 4 }, () => {
     assert.equal(redact(`\u001b[32m${token}\u001b[0m ok`), '[redacted] ok');
     const value = 'first part second part third part';
     assert.equal(redact('ond part third part\nnext line here ok', [value], { cutStart: true }), ' here ok');
+    const accented = 'çok gizli bir değer';
+    const cut = Buffer.from(accented).subarray(1).toString('utf8');
+    assert.equal(redact(`${cut}\nab cd ef`, [accented], { cutStart: true }), ' ef');
     assert.ok(!redact(`arer ${'z'.repeat(40)} rest`, [], { cutStart: true }).includes('zzz'));
   });
 

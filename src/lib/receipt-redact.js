@@ -21,7 +21,7 @@ export function looksSecret(text) {
 /** Text cut at its start can open with the end of a secret that no pattern
  *  recognises: remove a known value's remainder, then the first two words. */
 function dropCutStart(text, values) {
-  let rest = text;
+  let rest = text.replace(/^\ufffd+/, ''); // a character cut in half
   for (const value of values) {
     for (let from = 1; from < value.length; from += 1) {
       if (rest.startsWith(value.slice(from))) { rest = rest.slice(value.length - from); break; }

@@ -75,10 +75,10 @@ describe('Stop trigger', { concurrency: 4 }, () => {
   scenario('A21 skips a covered revision and supersedes an older run', {}, async (p) => {
     const { file, check } = countedCheck(p, 3000);
     p.addTask(specOf('t', [check, inline('second', '')], { branch: 'main' }));
-    await Promise.all([p.hook(TRIGGER), p.hook(TRIGGER, { session_id: 'sess-2' })]);
+    await Promise.all(['sess-1', 'sess-2', 'sess-3', 'sess-4'].map((session_id) => p.hook(TRIGGER, { session_id })));
     await until(() => runs(file) === 1, 'the first run');
     await sleep(500);
-    assert.equal(p.receipts('t').length, 1, 'two turns ending together start one run');
+    assert.equal(p.receipts('t').length, 1, 'turns ending together start one run');
     p.write('brief.mjs', '// edited');
     await p.hook(TRIGGER);
     await until(() => finished(p, 't').length === 2, 'both receipts');
@@ -197,6 +197,7 @@ describe('review findings: hooks', { concurrency: 4 }, () => {
     const manual = p.startVerify('t');
     const done = new Promise((resolve) => { manual.on('exit', resolve); });
     await until(() => runs(file) === 1, 'the manual run');
+    assert.match((await p.hook(CONTEXT)).stdout, /no-receipt/, 'nor does it stand in for the other one');
     await p.hook(TRIGGER);
     await done;
     assert.equal(p.receipts('t').find((r) => r.run.trigger === 'manual').status, 'verified');
