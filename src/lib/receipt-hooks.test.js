@@ -92,6 +92,17 @@ describe('Stop trigger', { concurrency: 4 }, () => {
     assert.deepEqual(fs.readdirSync(p.receiptsDir('t')).filter((f) => /supersede|lock|tmp/.test(f)), []);
   });
 
+  scenario('a run is decided and recorded only under the task lock', {}, async (p) => {
+    p.addTask({ ...SPECS[TASK], branch: 'main' });
+    const lock = path.join(p.receiptsDir(TASK), 'reserve.lock');
+    fs.writeFileSync(lock, `${process.pid}\n`);
+    await p.hook(TRIGGER);
+    await sleep(1000);
+    assert.equal(p.receipts(TASK).length, 0, 'another turn is deciding');
+    fs.rmSync(lock);
+    await until(() => finished(p, TASK).length === 1, 'the receipt');
+  });
+
   scenario('A22 a turn continued after a bounce is verified too', {}, async (p) => {
     p.addTask({ ...SPECS[TASK], branch: 'main' });
     await p.hook(TRIGGER, { stop_hook_active: true });
