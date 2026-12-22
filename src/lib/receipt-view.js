@@ -4,7 +4,7 @@
  */
 
 import { repoRoot, tryRevision } from './receipt-revision.js';
-import { isSameTarget } from './receipt-verify.js';
+import { isSameTarget, preconditionReasons } from './receipt-verify.js';
 import { visible } from './receipt-redact.js';
 import {
   isInFlight, listReceipts, loadApproval, observeCheckSet, requireSpec, taskDir,
@@ -34,7 +34,7 @@ const lastOf = (receipts, status) => receipts.filter((r) => r.status === status)
 function decide(receipts, now) {
   const newest = receipts.at(-1);
   if (now.revision.fingerprint === null) return { effectiveStatus: 'unverified', reasons: ['revision-unknown'], receipt: newest ?? null };
-  if (!newest) return { effectiveStatus: 'unverified', reasons: ['no-receipt'], receipt: null };
+  if (!newest) return { effectiveStatus: 'unverified', reasons: now.unapproved.length ? now.unapproved : ['no-receipt'], receipt: null };
   if (isInFlight(newest)) return { effectiveStatus: 'unverified', reasons: ['in-progress'], receipt: newest };
   const current = receipts.filter((r) => r.run.state === 'finished' && isSameTarget(r, now));
   const deciding = lastOf(current, 'failed') ?? lastOf(current, 'verified') ?? current.at(-1);
@@ -46,7 +46,8 @@ function decide(receipts, now) {
 export function viewTask(projectDir, taskId, revision = tryRevision(projectDir)) {
   const spec = requireSpec(projectDir, taskId);
   const dir = taskDir(projectDir, taskId);
-  const now = { revision, observed: observeCheckSet(projectDir, spec), approval: loadApproval(dir) };
+  const [observed, approval] = [observeCheckSet(projectDir, spec), loadApproval(dir)];
+  const now = { revision, observed, approval, unapproved: preconditionReasons(approval, observed) };
   const { receipts: stored, unreadable } = listReceipts(dir);
   // A run on another worktree's code says nothing yet about this one.
   const here = repoRoot(projectDir);
@@ -58,7 +59,7 @@ export function viewTask(projectDir, taskId, revision = tryRevision(projectDir))
   }
   const stale = verdict.receipt ? staleReasons(verdict.receipt, now) : [];
   const current = verdict.receipt?.run.state === 'finished' && stale.length === 0;
-  return { taskId, ...verdict, current, staleReasons: stale, unreadable };
+  return { taskId, ...verdict, current, staleReasons: stale, unreadable, needsApproval: now.unapproved.length > 0 };
 }
 
 // --- Text ------------------------------------------------------------------
@@ -82,7 +83,7 @@ export function checkLines(receipt) {
 
 function statusLine({ effectiveStatus, reasons, current }) {
   if (effectiveStatus !== 'unverified') return `${effectiveStatus.toUpperCase()}${current ? ' (current)' : ''}`;
-  return `UNVERIFIED${reasons.length ? ` (${reasons.join(', ')})` : ''}`;
+  return `UNVERIFIED${reasons.length ? ` (${visible(reasons.join(', '))})` : ''}`;
 }
 
 function detailLines(receipt) {
@@ -101,6 +102,12 @@ function detailLines(receipt) {
   ];
 }
 
+/** What the owner can do next. Running unapproved checks is refused, so `verify` cannot help there. */
+function nextStep({ taskId, needsApproval, current }) {
+  if (needsApproval) return [`  To approve these checks, in your own terminal: harness-harness task approve ${taskId}`];
+  return current ? [] : [`  To check this revision: harness-harness verify ${taskId}`];
+}
+
 export function formatView(view) {
   const { taskId, receipt, reasons, staleReasons: stale, unreadable } = view;
   const lines = [`Task ${taskId}: ${statusLine(view)}`];
@@ -108,7 +115,7 @@ export function formatView(view) {
     const why = stale.map((r) => STALE_TEXT[r]).join('; ');
     lines.push(`  Newest receipt ${receipt.receiptId} was ${receipt.status.toUpperCase()}, now stale: ${why}.`);
   } else if (receipt) lines.push(...detailLines(receipt));
-  if (!view.current) lines.push(`  To check this revision: harness-harness verify ${taskId}`);
+  lines.push(...nextStep(view));
   if (unreadable.length) lines.push(`  WARNING: ${unreadable.length} receipt file(s) could not be read: ${unreadable.join(', ')}`);
   return lines.join('\n');
 }
@@ -126,6 +133,7 @@ export function formatRun(receipt, view) {
     `Task ${receipt.taskId}: ${verdict} on ${revisionText(receipt.revision)}`,
     ...(overruled ? [note] : []),
     ...checkLines(receipt),
+    ...(view.needsApproval ? nextStep(view) : []),
   ].join('\n');
 }
 
@@ -140,7 +148,7 @@ export function contextLine(view) {
   const { taskId, receipt, effectiveStatus, reasons } = view;
   if (reasons[0] === 'in-progress') return `${taskId}: UNVERIFIED (running since ${receipt.run.startedAt})`;
   if (reasons[0] === 'stale') return `${taskId}: UNVERIFIED (stale: ${view.staleReasons.join(', ')}; last result ${receipt.status})`;
-  if (!receipt) return `${taskId}: UNVERIFIED (${reasons.join(', ')})`;
+  if (!receipt) return `${taskId}: UNVERIFIED (${escapeText(reasons.join(', '))})`;
   const { head, dirty, fingerprint } = receipt.revision;
   const revision = head ? `${head.slice(0, 7)}${dirty ? `+${short(fingerprint)}` : ''}` : 'unknown revision';
   if (effectiveStatus === 'verified') return `${taskId}: VERIFIED on ${revision} (current)`;

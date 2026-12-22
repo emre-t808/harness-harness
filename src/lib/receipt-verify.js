@@ -19,7 +19,8 @@ const RETRYABLE = ['interrupted', 'superseded', 'revision-changed'];
 
 const isRequired = (check) => check.required !== false;
 
-function preconditionReasons(approval, observed) {
+/** Why the checks on disk are not the approved ones; empty when they are. */
+export function preconditionReasons(approval, observed) {
   if (!approval) return ['not-approved'];
   const reasons = approval.specHash === observed.specHash ? [] : ['check-set-changed'];
   const now = new Map(observed.pins.map((p) => [p.path, p.sha256]));
