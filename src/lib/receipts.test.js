@@ -603,6 +603,52 @@ describe('review findings: never verified without proof', { concurrency: 4 }, ()
   });
 });
 
+// Found on the first real use: the owner thought three tasks were approved, and `receipt`
+// answered "no-receipt" and "run verify", which cannot help until the checks are approved.
+describe('receipt says when the checks need approval', { concurrency: 4 }, () => {
+  const text = async (p, command = 'receipt') => (await p.cli([command, TASK])).stdout;
+  const APPROVE = /To approve these checks, in your own terminal: harness-harness task approve brief-cancellations/;
+  const VERIFY = /To check this revision/;
+
+  scenario('never approved: before and after a run', {}, async (p) => {
+    assert.deepEqual((await p.view(TASK)).reasons, ['not-approved']);
+    for (const command of ['receipt', 'verify', 'receipt']) {
+      const out = await text(p, command);
+      assert.match(out, /UNVERIFIED \(not-approved\)/);
+      assert.match(out, APPROVE);
+      assert.doesNotMatch(out, VERIFY);
+    }
+  });
+
+  scenario('approved: the next step is verify, then nothing', {}, async (p) => {
+    p.approve(TASK);
+    const before = await text(p);
+    assert.match(before, /UNVERIFIED \(no-receipt\)/);
+    assert.match(before, VERIFY);
+    assert.doesNotMatch(before, APPROVE);
+    for (const command of ['verify', 'receipt']) assert.doesNotMatch(await text(p, command), /To (approve|check)/);
+  });
+
+  scenario('a pinned file or the spec changed after approval', {}, async (p) => {
+    p.approve(TASK);
+    p.write('check-brief.mjs', `${p.read('check-brief.mjs')}\n// edited`);
+    assert.deepEqual((await p.view(TASK)).reasons, ['pin-changed:check-brief.mjs']);
+    assert.match(await text(p), APPROVE);
+    p.writeSpec({ ...SPECS[TASK], title: 'edited' });
+    assert.deepEqual((await p.view(TASK)).reasons, ['check-set-changed', 'pin-changed:check-brief.mjs']);
+  });
+
+  scenario('an old receipt stays visible as stale, with approval as the next step', {}, async (p) => {
+    p.approve(TASK);
+    await p.verify(TASK);
+    p.write('check-brief.mjs', `${p.read('check-brief.mjs')}\n// edited`);
+    const out = await text(p);
+    assert.match(out, /was VERIFIED, now stale: .*a pinned file changed/);
+    assert.match(out, APPROVE);
+    assert.doesNotMatch(out, VERIFY);
+  });
+});
+
 describe('review findings: failures and text', { concurrency: 4 }, () => {
   scenario('an unreadable file gives a revision-unknown receipt', { }, async (p) => {
     if (process.getuid() === 0) return; // root reads everything
