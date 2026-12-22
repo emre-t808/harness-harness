@@ -133,7 +133,7 @@ export class Project {
 
   installHook(template) {
     const source = fs.readFileSync(path.join(PACKAGE_DIR, 'templates', 'hooks', template), 'utf8');
-    const file = path.join(path.dirname(this.dir), `hh-${template}`.replace(/\.js$/, '.mjs'));
+    const file = path.join(this.dir, '.git', `hh-${template}`); // governed by the project's package.json, outside its revision
     fs.writeFileSync(file, source.replaceAll('{{HARNESS_PACKAGE_DIR}}', PACKAGE_DIR));
     return file;
   }

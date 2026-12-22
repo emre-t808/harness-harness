@@ -4,7 +4,7 @@
  */
 
 import fs from 'fs';
-import { computeRevision, RevisionUnknownError } from './receipt-revision.js';
+import { repoRoot, tryRevision, writeStamp } from './receipt-revision.js';
 import { runCheck } from './receipt-check.js';
 import { withFileLockAsync } from './file-lock.js';
 import {
@@ -58,6 +58,7 @@ function newReceipt(task, options, reasons) {
     run: {
       state: 'running',
       trigger: options.trigger ?? 'manual',
+      worktree: task.worktree,
       pid: process.pid,
       maxSec: spec.checks.reduce((sum, c) => sum + (c.timeoutSec ?? DEFAULT_TIMEOUT_SEC), 0),
       startedAt: new Date().toISOString(),
@@ -75,17 +76,13 @@ function readTask(projectDir, taskId) {
   const spec = requireSpec(projectDir, taskId);
   const dir = taskDir(projectDir, taskId);
   return {
-    dir, spec, observed: observeCheckSet(projectDir, spec), approval: loadApproval(dir), revision: tryRevision(projectDir),
+    dir,
+    spec,
+    observed: observeCheckSet(projectDir, spec),
+    approval: loadApproval(dir),
+    revision: tryRevision(projectDir),
+    worktree: repoRoot(projectDir),
   };
-}
-
-function tryRevision(projectDir) {
-  try {
-    return computeRevision(projectDir);
-  } catch (err) {
-    if (!(err instanceof RevisionUnknownError)) throw err;
-    return { head: null, dirty: null, fingerprint: null, error: err.message };
-  }
 }
 
 /** Same code, same checks, same approval. An unknown revision matches nothing. */
@@ -104,17 +101,19 @@ function reserveRun(projectDir, taskId, options) {
   const task = readTask(projectDir, taskId);
   const { receipts } = listReceipts(task.dir);
   const running = receipts.filter((r) => isInFlight(r));
+  // The same task may be running on other code in another worktree: leave that run alone.
+  const older = running.filter((r) => r.run.worktree === task.worktree);
   if (options.trigger === 'stop') {
     const settled = receipts.some((r) => r.run.state === 'finished' && isSameTarget(r, task)
       && !r.reasons.some((reason) => RETRYABLE.includes(reason)));
     if (settled || running.some((r) => isSameTarget(r, task))) return null;
-    for (const r of running) fs.writeFileSync(supersedeFile(task.dir, r.receiptId), '');
+    for (const r of older) fs.writeFileSync(supersedeFile(task.dir, r.receiptId), '');
   }
   const reasons = task.revision.fingerprint === null
     ? ['revision-unknown'] : preconditionReasons(task.approval, task.observed);
   const receipt = newReceipt(task, options, reasons);
   writeJsonAtomic(receiptFile(task.dir, receipt.receiptId), receipt);
-  return { ...task, receipt, predecessors: options.trigger === 'stop' ? running : [] };
+  return { ...task, receipt, predecessors: options.trigger === 'stop' ? older : [] };
 }
 
 /** One stop request per run: a signal, or a supersede file left by a newer run. */
@@ -147,11 +146,18 @@ async function waitForPredecessors(dir, predecessors, stop) {
   }
 }
 
+function tryStamp(projectDir) {
+  try { return writeStamp(projectDir); } catch { return null; }
+}
+
 async function runChecks(projectDir, { spec, observed, receipt }, stop) {
+  // Taken before the first fingerprint and after every later one, so a write in between shows.
+  const stamp = tryStamp(projectDir);
   const unchanged = () => {
     receipt.revision.fingerprintAtEnd = tryRevision(projectDir).fingerprint;
     return receipt.revision.fingerprintAtEnd === receipt.revision.fingerprint
-      && observeCheckSet(projectDir, spec).checkSetHash === observed.checkSetHash;
+      && observeCheckSet(projectDir, spec).checkSetHash === observed.checkSetHash
+      && stamp !== null && tryStamp(projectDir) === stamp;
   };
   if (!unchanged()) return 'revision-changed'; // edited while waiting for the previous run
   for (const [i, check] of spec.checks.entries()) {

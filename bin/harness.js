@@ -75,7 +75,7 @@ async function printVersion() {
 
 async function main() {
   let projectDir;
-  if (flags.includes('--project')) {
+  if (flags.includes('--project') && !(RECEIPT_COMMANDS.includes(command) && flags.at(-1) === '--project')) {
     projectDir = resolve(flags[flags.indexOf('--project') + 1]);
   } else if (RECEIPT_COMMANDS.includes(command)) {
     projectDir = PROJECT_DIR; // a task id may share its name with a folder

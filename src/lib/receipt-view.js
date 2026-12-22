@@ -3,7 +3,7 @@
  * Read-only: it never runs a check and never rewrites a receipt.
  */
 
-import { computeRevision } from './receipt-revision.js';
+import { tryRevision } from './receipt-revision.js';
 import { isSameTarget } from './receipt-verify.js';
 import { visible } from './receipt-redact.js';
 import {
@@ -33,6 +33,7 @@ const lastOf = (receipts, status) => receipts.filter((r) => r.status === status)
 /** PRD 6.5, in order. */
 function decide(receipts, now) {
   const newest = receipts.at(-1);
+  if (now.revision.fingerprint === null) return { effectiveStatus: 'unverified', reasons: ['revision-unknown'], receipt: newest ?? null };
   if (!newest) return { effectiveStatus: 'unverified', reasons: ['no-receipt'], receipt: null };
   if (isInFlight(newest)) return { effectiveStatus: 'unverified', reasons: ['in-progress'], receipt: newest };
   const current = receipts.filter((r) => r.run.state === 'finished' && isSameTarget(r, now));
@@ -42,12 +43,16 @@ function decide(receipts, now) {
   return { effectiveStatus: 'unverified', reasons: ['stale'], receipt: newest };
 }
 
-export function viewTask(projectDir, taskId, revision = computeRevision(projectDir)) {
+export function viewTask(projectDir, taskId, revision = tryRevision(projectDir)) {
   const spec = requireSpec(projectDir, taskId);
   const dir = taskDir(projectDir, taskId);
   const now = { revision, observed: observeCheckSet(projectDir, spec), approval: loadApproval(dir) };
   const { receipts, unreadable } = listReceipts(dir);
   const verdict = decide(receipts, now);
+  if (verdict.effectiveStatus === 'verified' && unreadable.length) {
+    // The unreadable one may be a failure on this very revision.
+    Object.assign(verdict, { effectiveStatus: 'unverified', reasons: ['receipt-unreadable'] });
+  }
   const stale = verdict.receipt ? staleReasons(verdict.receipt, now) : [];
   const current = verdict.receipt?.run.state === 'finished' && stale.length === 0;
   return { taskId, ...verdict, current, staleReasons: stale, unreadable };
@@ -105,9 +110,20 @@ export function formatView(view) {
   return lines.join('\n');
 }
 
-export function formatRun(receipt) {
-  const verdict = receipt.status === 'unverified' ? `UNVERIFIED (${receipt.reasons.join(', ')})` : receipt.status.toUpperCase();
-  return [`Task ${receipt.taskId}: ${verdict} on ${revisionText(receipt.revision)}`, ...checkLines(receipt)].join('\n');
+/** The result of a run, led by the task's status now: a pass does not clear an
+ *  earlier failure on the same revision (D8), and the code may have moved on. */
+export function formatRun(receipt, view) {
+  const overruled = receipt.status === 'verified' && view.effectiveStatus !== 'verified';
+  const { status, reasons } = overruled ? { status: view.effectiveStatus, reasons: view.reasons } : receipt;
+  const verdict = status === 'unverified' ? `UNVERIFIED (${reasons.join(', ')})` : status.toUpperCase();
+  const note = status === 'failed'
+    ? '  This run passed, but an earlier run on this exact revision failed.'
+    : '  This run passed, but it does not settle the task as it is now.';
+  return [
+    `Task ${receipt.taskId}: ${verdict} on ${revisionText(receipt.revision)}`,
+    ...(overruled ? [note] : []),
+    ...checkLines(receipt),
+  ].join('\n');
 }
 
 // --- Agent context (D7) ----------------------------------------------------
@@ -125,10 +141,11 @@ export function contextLine(view) {
   const { head, dirty, fingerprint } = receipt.revision;
   const revision = head ? `${head.slice(0, 7)}${dirty ? `+${short(fingerprint)}` : ''}` : 'unknown revision';
   if (effectiveStatus === 'verified') return `${taskId}: VERIFIED on ${revision} (current)`;
-  const open = receipt.checks.filter((c) => c.required && c.status !== 'passed');
-  const failing = open.map((c) => `${c.id} [${c.status}]${c.argv ? `, reproduce: ${escapeText(c.argv.map(shellWord).join(' '))}` : ''}`);
+  // Without an approved argv the check id itself is unapproved text.
+  const open = receipt.checks.filter((c) => c.required && c.status !== 'passed' && c.argv);
+  const failing = open.map((c) => `${c.id} [${c.status}], reproduce: ${escapeText(c.argv.map(shellWord).join(' '))}`);
   const cause = effectiveStatus === 'failed' ? '' : ` (${escapeText(reasons.filter((r) => !r.includes(': ')).join(', ')) || 'incomplete'})`;
-  return `${taskId}: ${effectiveStatus.toUpperCase()}${cause} on ${revision}${view.current ? ' (current)' : ''}. ${failing.join('; ')}`;
+  return `${taskId}: ${effectiveStatus.toUpperCase()}${cause} on ${revision}${view.current ? ' (current)' : ''}.${failing.length ? ` ${failing.join('; ')}` : ''}`;
 }
 
 export function contextBlock(branch, lines) {

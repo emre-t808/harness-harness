@@ -11,7 +11,7 @@ import { spawnSync } from 'child_process';
 import { CLI, OWNER_GUARD, Project, SPECS, briefSource, cleanEnv, inline, isAlive, sleep, specOf, until } from './receipts.fixture.js';
 import { guardRefusals, isAgentProcess, prepareApproval, recordApproval, describeApproval } from './receipt-approve.js';
 import { computeRevision } from './receipt-revision.js';
-import { looksSecret, redact } from './receipt-redact.js';
+import { looksSecret, redact, visible } from './receipt-redact.js';
 import { listReceipts, specProblems, writeJsonAtomic } from './receipt-store.js';
 import { concludeReceipt } from './receipt-verify.js';
 import { runDailyCheckIfDue } from './daily-check.js';
@@ -492,5 +492,154 @@ describe('specs, approvals and text safety', () => {
       writeJsonAtomic(path.join(dir, '20261222T120000Z-00000001.json'), { schema: 'harness-harness/task-receipt', schemaVersion: 2, status: 'verified' });
       assert.deepEqual(listReceipts(dir), { receipts: [], unreadable: ['20261222T120000Z-00000001.json'] });
     } finally { p.destroy(); }
+  });
+});
+
+/** Ways a receipt could have overstated what was checked, each reproduced by an
+ *  independent review on 2026-12-22 before it was fixed. */
+describe('review findings: never verified without proof', { concurrency: 4 }, () => {
+  scenario('an edit undone while a check runs is noticed', {}, async (p) => {
+    p.write('state.txt', 'bad');
+    p.addTask(specOf('aba', [inline('sees-good', "const fs = require('fs'); fs.writeFileSync('state.txt', 'good'); const ok = fs.readFileSync('state.txt', 'utf8') === 'good'; fs.writeFileSync('state.txt', 'bad'); process.exit(ok ? 0 : 1)")]));
+    const { receipt } = await p.verify('aba');
+    assert.equal(receipt.revision.fingerprintAtEnd, receipt.revision.fingerprint, 'the content is back');
+    assert.deepEqual([receipt.status, statuses(receipt)], ['unverified', ['inconclusive']]);
+  });
+
+  scenario('a check may write ignored files', {}, async (p) => {
+    p.write('.gitignore', 'out/\n');
+    p.addTask(specOf('builds', [inline('writes', "const fs = require('fs'); fs.mkdirSync('out'); fs.writeFileSync('out/x', '1')")]));
+    assert.equal((await p.verify('builds')).receipt.status, 'verified');
+  });
+
+  scenario('a nested repository cannot hide an edit from its parent', {}, async (p) => {
+    const nested = new Project(p.path('nested'));
+    fs.mkdirSync(nested.dir);
+    nested.git('init', '-q');
+    nested.write('f', '1');
+    nested.commit('n');
+    p.commit('gitlink');
+    const seen = [computeRevision(p.dir).fingerprint];
+    const changed = (what) => {
+      const now = computeRevision(p.dir).fingerprint;
+      assert.ok(!seen.includes(now), what);
+      seen.push(now);
+    };
+    nested.git('update-index', '--assume-unchanged', 'f');
+    nested.write('f', '2');
+    changed('an assume-unchanged file inside');
+    nested.git('config', 'status.showUntrackedFiles', 'no');
+    nested.write('new', '1');
+    changed('an untracked file its config hides');
+    fs.rmSync(nested.dir, { recursive: true });
+    fs.mkdirSync(nested.dir);
+    changed('an unpopulated gitlink');
+    nested.write('f', '1');
+    assert.throws(() => computeRevision(p.dir), /not a git checkout/);
+  });
+
+  scenario('repository config cannot hide an edit', {}, async (p) => {
+    p.git('config', 'core.fileMode', 'false');
+    p.git('config', 'core.trustctime', 'false');
+    p.git('config', 'core.checkStat', 'minimal');
+    fs.chmodSync(p.path('brief.mjs'), 0o755);
+    const afterMode = computeRevision(p.dir);
+    assert.equal(afterMode.dirty, true, 'mode change');
+    const file = p.path('check-brief.mjs');
+    const { atime, mtime } = fs.statSync(file);
+    fs.writeFileSync(file, p.read('check-brief.mjs').replace('? 0 : 1', '? 0 : 0'));
+    fs.utimesSync(file, atime, mtime);
+    assert.notEqual(computeRevision(p.dir).fingerprint, afterMode.fingerprint, 'same size, restored mtime');
+  });
+
+  scenario('a tree with a hidden edit is not called clean', {}, async (p) => {
+    p.git('update-index', '--skip-worktree', 'brief.mjs');
+    p.write('brief.mjs', 'hidden');
+    assert.equal(computeRevision(p.dir).dirty, true);
+  });
+
+  scenario('verify leads with the effective status, so rerunning cannot clear a failure', {}, async (p) => {
+    const outside = path.join(path.dirname(p.dir), 'ran-once');
+    p.addTask(specOf('flaky', [inline('flaky', `const fs = require('fs'); const f = ${JSON.stringify(outside)}; if (!fs.existsSync(f)) { fs.writeFileSync(f, ''); process.exit(1); }`)]));
+    await p.verify('flaky');
+    const second = await p.verify('flaky', { env: { CLAUDE_CODE_SESSION_ID: 'S' } });
+    assert.equal(second.receipt.status, 'verified');
+    assert.match(second.stdout, /^Task flaky: FAILED/);
+    assert.match(second.stdout, /earlier run on this exact revision failed/);
+    assert.match(p.read('.harness/local/events.ndjson'), /"session_id":"S".*"status":"failed","runStatus":"verified"/);
+  });
+
+  scenario('a damaged receipt cannot leave the task verified', {}, async (p) => {
+    p.approve(TASK);
+    const { receipt } = await p.verify(TASK);
+    for (const damage of ['{', '{"schema":"harness-harness/task-receipt","schemaVersion":1}']) {
+      fs.writeFileSync(path.join(p.receiptsDir(TASK), '20261222T000000Z-00000001.json'), damage);
+      const view = await p.view(TASK);
+      assert.deepEqual([view.effectiveStatus, view.reasons], ['unverified', ['receipt-unreadable']]);
+    }
+    assert.equal((await p.verify(TASK)).code, 0, 'and does not block new runs');
+    assert.equal(receipt.status, 'verified');
+  });
+
+  scenario('a damaged approval is no approval', {}, async (p) => {
+    p.approve(TASK);
+    fs.writeFileSync(path.join(p.receiptsDir(TASK), 'approval.json'), '');
+    assert.deepEqual((await p.verify(TASK)).receipt.reasons, ['not-approved']);
+  });
+});
+
+describe('review findings: failures and text', { concurrency: 4 }, () => {
+  scenario('an unreadable file gives a revision-unknown receipt', { }, async (p) => {
+    if (process.getuid() === 0) return; // root reads everything
+    p.approve(TASK);
+    p.write('locked', 'x');
+    fs.chmodSync(p.path('locked'), 0);
+    const { code, receipt } = await p.verify(TASK);
+    assert.deepEqual([code, receipt.status, receipt.reasons], [0, 'unverified', ['revision-unknown']]);
+    const view = await p.view(TASK);
+    assert.deepEqual([view.effectiveStatus, view.reasons], ['unverified', ['revision-unknown']]);
+  });
+
+  scenario('a check that throws on start does not lose an earlier failure', {}, async (p) => {
+    p.addTask(specOf('t', [inline('fails', 'process.exit(1)'), inline('file-cwd', '', { cwd: 'brief.mjs' }), { id: 'enotdir', argv: ['./brief.mjs/x'] }]));
+    const { code, receipt } = await p.verify('t');
+    assert.deepEqual([code, receipt.status, statuses(receipt)], [0, 'failed', ['failed', 'error', 'error']]);
+  });
+
+  scenario('a check that deletes its own spec still leaves a receipt and exit 0', {}, async (p) => {
+    p.addTask(specOf('t', [inline('rm', "require('fs').rmSync('.harness/tasks/t.json')")]));
+    const { code, stdout } = await p.verify('t');
+    assert.equal(code, 0);
+    assert.match(stdout, /UNVERIFIED/);
+  });
+
+  scenario('--project without a value is a usage error', {}, async (p) => {
+    assert.equal((await p.cli(['receipt', TASK, '--project'])).code, 2);
+  });
+
+  scenario('an unapproved spec cannot send terminal codes through an error', {}, async (p) => {
+    p.writeSpec(specOf('t', [inline('a', '')], { pins: ['x\u001b[2Jy'] }));
+    const { stderr } = await p.cli(['task', 'approve', 't']);
+    assert.match(stderr, /x\\u\{1b\}\[2Jy/);
+  });
+
+  it('redacts secrets glued to colour codes or cut at the start', () => {
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    assert.equal(redact(`\u001b[32m${token}\u001b[0m ok`), '[redacted] ok');
+    const value = 'first part second part third part';
+    assert.equal(redact('ond part third part\nnext line here ok', [value], { cutStart: true }), ' here ok');
+    assert.ok(!redact(`arer ${'z'.repeat(40)} rest`, [], { cutStart: true }).includes('zzz'));
+  });
+
+  scenario('a long inherited value never survives in a truncated tail', {}, async (p) => {
+    const secret = Array.from({ length: 120 }, (_, i) => `part${i}x`).join('-');
+    p.addTask(specOf('t', [inline('loud', "for (let i = 0; i < 60; i++) console.log(process.env.BIG)", { outputTail: 4096, passEnv: ['BIG'] })]));
+    const { receipt } = await p.verify('t', { env: { BIG: secret } });
+    assert.doesNotMatch(receipt.checks[0].outputTail.text, /part\d/);
+  });
+
+  it('shows invisible characters, and leaves ordinary text alone', () => {
+    assert.equal(visible('a\u{e0041}b\u2060c\u061cd'), 'a\\u{e0041}b\\u{2060}c\\u{61c}d');
+    assert.equal(visible('Türkçe — 日本 ✅ "x"'), 'Türkçe — 日本 ✅ "x"');
   });
 });

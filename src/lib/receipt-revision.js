@@ -15,6 +15,11 @@ import { hashCanonical } from './session-summary.js';
 /** The harness's own bookkeeping, relative to the project. The Stop hooks write
  *  here on every turn, so counting it would make every receipt stale (D9). */
 const BOOKKEEPING = ['.claude/traces/', '.harness/memory/', '.harness/sessions/', '.harness/local/'];
+/** Config that would let git overlook an edit. */
+const STRICT = [
+  'core.fsmonitor=false', 'core.untrackedCache=false', 'core.ignoreStat=false', 'core.fileMode=true',
+  'core.trustctime=true', 'core.checkStat=default', 'core.symlinks=true',
+].flatMap((setting) => ['-c', setting]);
 const MAX_GITLINK_DEPTH = 2;
 const READ_CHUNK = 1024 * 1024;
 
@@ -26,7 +31,7 @@ function gitEnv() {
 }
 
 export function git(cwd, args) {
-  const res = spawnSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+  const res = spawnSync('git', ['--no-optional-locks', ...STRICT, ...args], {
     cwd, env: gitEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024,
   });
   if (res.error || res.status !== 0) {
@@ -50,6 +55,16 @@ export function sha256File(file) {
 
 /** What is at this path now: file content and mode, link target, or nested repo. */
 function contentId(absolute, depth) {
+  try {
+    return readContentId(absolute, depth);
+  } catch (err) {
+    if (err.code === 'ENOENT') return 'deleted'; // gone since git listed it
+    if (err instanceof RevisionUnknownError) throw err;
+    throw new RevisionUnknownError(`cannot read ${absolute}: ${err.code ?? err.message}`);
+  }
+}
+
+function readContentId(absolute, depth) {
   const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
   if (!stat) return 'deleted';
   if (stat.isSymbolicLink()) return `link:${hashCanonical(fs.readlinkSync(absolute))}`;
@@ -59,12 +74,15 @@ function contentId(absolute, depth) {
 }
 
 function nestedRevision(dir, depth) {
-  if (!fs.existsSync(path.join(dir, '.git'))) return 'directory';
+  if (!fs.existsSync(path.join(dir, '.git'))) {
+    // An unpopulated gitlink is an empty folder. Git reports nothing about files put there.
+    if (fs.readdirSync(dir).length === 0) return 'empty';
+    throw new RevisionUnknownError(`${dir} has files but is not a git checkout`);
+  }
   if (depth >= MAX_GITLINK_DEPTH) {
     throw new RevisionUnknownError(`nested repository deeper than ${MAX_GITLINK_DEPTH} levels: ${dir}`);
   }
-  const { head, fingerprint } = fingerprintTree(dir, [], depth + 1);
-  return { head, fingerprint };
+  return fingerprintTree(dir, [], depth + 1);
 }
 
 function changedPaths(root) {
@@ -74,22 +92,30 @@ function changedPaths(root) {
   return out.split('\0').filter(Boolean).map((entry) => [entry.slice(3), entry.slice(0, 2)]);
 }
 
-/** `git status` stays silent about paths marked assume-unchanged or
- *  skip-worktree, so an edit there would leave a receipt looking current. */
-function hiddenPaths(root) {
-  return git(root, ['ls-files', '-v', '-z']).split('\0')
-    .filter((entry) => /^[a-zS] /.test(entry))
-    .map((entry) => [entry.slice(2), 'hidden']);
+/** Paths whose edits `git status` can miss: those marked assume-unchanged or
+ *  skip-worktree, and nested repositories, which may hide their own. */
+function unreportedPaths(root, reported, depth) {
+  const known = new Set(reported.map(([p]) => p));
+  return git(root, ['ls-files', '-v', '-s', '-z']).split('\0').flatMap((entry) => {
+    const [, tag, mode, file] = /^(\S) (\d+) \S+ \d\t([\s\S]*)$/.exec(entry) ?? [];
+    if (!tag || known.has(file)) return [];
+    if (mode === '160000' && depth < MAX_GITLINK_DEPTH) return [[file, 'gitlink']];
+    return /[a-zS]/.test(tag) ? [[file, 'hidden']] : [];
+  });
 }
 
 function fingerprintTree(root, excluded, depth) {
   const head = git(root, ['rev-parse', '--verify', 'HEAD']).trim();
   const counts = ([p]) => !excluded.some((prefix) => p.startsWith(prefix));
   const describe = ([p, code]) => [p, code, contentId(path.join(root, p), depth)];
-  const changed = changedPaths(root).filter(counts).map(describe);
-  const hidden = hiddenPaths(root).filter(counts).map(describe);
-  const changes = [...changed, ...hidden].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return { head, dirty: changed.length > 0, fingerprint: `sha256:${hashCanonical({ head, changes })}` };
+  const reported = changedPaths(root);
+  const changed = reported.filter(counts).map(describe);
+  const unreported = unreportedPaths(root, reported, depth).filter(counts).map(describe);
+  const changes = [...changed, ...unreported].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  // A hidden file that is present may be edited, so the tree is not called clean.
+  const dirty = changed.length > 0
+    || unreported.some(([, code, id]) => (code === 'hidden' ? id !== 'deleted' : id.dirty === true));
+  return { head, dirty, fingerprint: `sha256:${hashCanonical({ head, changes })}` };
 }
 
 export function repoRoot(projectDir) {
@@ -106,10 +132,44 @@ export function gitCommonDir(projectDir) {
   return path.resolve(projectDir, git(projectDir, ['rev-parse', '--git-common-dir']).replace(/\n$/, ''));
 }
 
-export function computeRevision(projectDir) {
+function excludedPrefixes(projectDir) {
   const prefix = projectPrefix(projectDir);
-  const excluded = BOOKKEEPING.map((p) => (prefix ? `${prefix}/${p}` : p));
-  return fingerprintTree(repoRoot(projectDir), excluded, 0);
+  return BOOKKEEPING.map((p) => (prefix ? `${prefix}/${p}` : p));
+}
+
+export function computeRevision(projectDir) {
+  return fingerprintTree(repoRoot(projectDir), excludedPrefixes(projectDir), 0);
+}
+
+/** The revision, or one with a null fingerprint, which matches no receipt. */
+export function tryRevision(projectDir) {
+  try {
+    return computeRevision(projectDir);
+  } catch (err) {
+    if (!(err instanceof RevisionUnknownError)) throw err;
+    return { head: null, dirty: null, fingerprint: null, error: err.message };
+  }
+}
+
+function stampTree(root, excluded, depth) {
+  const files = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0');
+  return files.filter((p) => p && !excluded.some((prefix) => p.startsWith(prefix))).map((p) => {
+    const absolute = path.join(root, p);
+    const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return `${p}\0-`;
+    if (!stat.isDirectory()) return `${p}\0${stat.ino}\0${stat.ctimeNs}`;
+    const nested = depth < MAX_GITLINK_DEPTH && fs.existsSync(path.join(absolute, '.git'));
+    return `${p}\0${nested ? stampTree(absolute, [], depth + 1) : ''}`;
+  }).join('\0');
+}
+
+/**
+ * Whether any file was written, even if its content was put back afterwards: an
+ * edit undone while a check runs leaves the fingerprint equal, but not the
+ * change times. Files created and removed again in between leave no trace here.
+ */
+export function writeStamp(projectDir) {
+  return hashCanonical(stampTree(repoRoot(projectDir), excludedPrefixes(projectDir), 0));
 }
 
 /** Every worktree of the clone that has a branch checked out. Git allows a

@@ -156,11 +156,24 @@ function readRecord(file, schema) {
   return record;
 }
 
+/** Null when there is none, and also when it cannot be read: no proof of approval is no approval. */
 export function loadApproval(dir) {
-  const file = path.join(dir, 'approval.json');
-  if (!fs.existsSync(file)) return null;
-  const approval = readRecord(file, APPROVAL_SCHEMA);
-  return { ...approval, approvalHash: `sha256:${hashCanonical(approval)}` };
+  try {
+    const approval = readRecord(path.join(dir, 'approval.json'), APPROVAL_SCHEMA);
+    if (!Array.isArray(approval.pins) || typeof approval.specHash !== 'string') return null;
+    return { ...approval, approvalHash: `sha256:${hashCanonical(approval)}` };
+  } catch {
+    return null;
+  }
+}
+
+function readReceipt(file) {
+  const receipt = readRecord(file, RECEIPT_SCHEMA);
+  const complete = ['running', 'finished'].includes(receipt.run?.state)
+    && Number.isFinite(Date.parse(receipt.run.startedAt)) && isObject(receipt.revision)
+    && Array.isArray(receipt.checkSet?.pins) && Array.isArray(receipt.checks) && Array.isArray(receipt.reasons);
+  if (!complete) throw new Error('incomplete receipt');
+  return receipt;
 }
 
 /** Receipts oldest first, plus the names of files that could not be read. */
@@ -169,7 +182,7 @@ export function listReceipts(dir) {
   const unreadable = [];
   const names = fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => RECEIPT_FILE.test(n)) : [];
   for (const name of names) {
-    try { receipts.push(readRecord(path.join(dir, name), RECEIPT_SCHEMA)); } catch { unreadable.push(name); }
+    try { receipts.push(readReceipt(path.join(dir, name))); } catch { unreadable.push(name); }
   }
   receipts.sort((a, b) => a.run.startedAt.localeCompare(b.run.startedAt) || a.receiptId.localeCompare(b.receiptId));
   return { receipts, unreadable };
@@ -187,7 +200,8 @@ export const supersedeFile = (dir, receiptId) => path.join(dir, `${receiptId}.su
  *  (which also covers a reused PID), means it was killed. */
 export function isInFlight(receipt, now = Date.now()) {
   if (receipt.run.state !== 'running') return false;
-  if (now - Date.parse(receipt.run.startedAt) > (receipt.run.maxSec + 60) * 1000) return false;
+  const budgetSec = receipt.run.maxSec + 60 + 10 * receipt.checks.length; // stopping and fingerprinting take time too
+  if (now - Date.parse(receipt.run.startedAt) > budgetSec * 1000) return false;
   try {
     process.kill(receipt.run.pid, 0);
     return true;

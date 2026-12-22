@@ -1,6 +1,7 @@
 /** receipt-check.js — run one approved check in its own process group. */
 
 import crypto from 'crypto';
+import fs from 'fs';
 import { spawn } from 'child_process';
 import { redact } from './receipt-redact.js';
 import { DEFAULT_TIMEOUT_SEC, resolveInside } from './receipt-store.js';
@@ -32,15 +33,17 @@ function captureOutput(child, check) {
   const streams = { stdout: meter(), stderr: meter() };
   const limit = check.outputTail ? check.outputTail + REDACTION_MARGIN : 0;
   let kept = Buffer.alloc(0);
+  let total = 0;
   for (const name of ['stdout', 'stderr']) {
     child[name].on('data', (chunk) => {
       streams[name].add(chunk);
+      total += chunk.length;
       if (limit) kept = Buffer.concat([kept, chunk]).subarray(-limit);
     });
   }
   const tail = () => {
     if (!limit) return null;
-    const clean = redact(kept.toString('utf8'), Object.values(pickEnv(check.passEnv ?? [])));
+    const clean = redact(kept.toString('utf8'), Object.values(pickEnv(check.passEnv ?? [])), { cutStart: total > limit });
     return { text: Buffer.from(clean).subarray(-check.outputTail).toString('utf8'), redaction: 'best-effort' };
   };
   return () => ({ stdout: streams.stdout.result(), stderr: streams.stderr.result(), outputTail: tail() });
@@ -76,10 +79,16 @@ export async function runCheck(check, { projectDir, taskId, stop }) {
   const startedAt = Date.now();
   const cwd = resolveInside(projectDir, check.cwd ?? '.');
   if (!cwd) return { status: 'error', error: 'cwd is missing or outside the project', durationMs: 0 };
+  if (!fs.statSync(cwd).isDirectory()) return { status: 'error', error: 'cwd is not a folder', durationMs: 0 };
   const env = { ...pickEnv([...INHERITED_ENV, ...(check.passEnv ?? [])]), ...check.env, HH_VERIFY_TASK_ID: taskId };
-  const child = spawn(check.argv[0], check.argv.slice(1), {
-    cwd, env, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  let child;
+  try {
+    child = spawn(check.argv[0], check.argv.slice(1), {
+      cwd, env, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) { // some failures to start are thrown, not emitted (ENOTDIR, E2BIG)
+    return { status: 'error', error: err.code ?? err.message, durationMs: Date.now() - startedAt };
+  }
   const output = captureOutput(child, check);
 
   let timedOut = false;

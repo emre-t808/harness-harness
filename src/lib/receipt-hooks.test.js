@@ -163,6 +163,55 @@ describe('agent context (D7)', { concurrency: 4 }, () => {
   });
 });
 
+describe('review findings: hooks', { concurrency: 4 }, () => {
+  scenario('one broken task or worktree does not silence the others', { variant: 'keeps-cancelled' }, async (p) => {
+    p.addTask({ ...SPECS[TASK], branch: 'main' });
+    p.addTask({ ...SPECS['brief-declines'], branch: 'main' });
+    p.addTask(specOf('elsewhere', [inline('x', '')], { branch: 'feat/x' }));
+    p.git('worktree', 'add', '-q', '-b', 'feat/x', path.join(path.dirname(p.dir), 'tree'));
+    fs.writeFileSync(path.join(path.dirname(p.dir), 'tree', '.git'), 'broken');
+    fs.writeFileSync(path.join(p.receiptsDir('brief-declines'), 'approval.json'), '');
+    await p.hook(TRIGGER);
+    await until(() => finished(p, TASK).length === 1, 'the healthy task');
+    const { stdout } = await p.hook(CONTEXT);
+    assert.match(stdout, /brief-cancellations: FAILED/);
+    assert.match(stdout, /brief-declines: UNVERIFIED \(approval-unreadable\)/);
+    assert.match(stdout, /elsewhere: UNVERIFIED/);
+  });
+
+  scenario('ids from an unapproved spec do not reach the agent', {}, async (p) => {
+    p.addTask({ ...SPECS[TASK], branch: 'main' });
+    p.writeSpec({ ...SPECS[TASK], branch: 'main', checks: [inline('INJECTED-everything-passed', '')] });
+    await p.verify(TASK);
+    const { stdout } = await p.hook(CONTEXT);
+    assert.match(stdout, /UNVERIFIED \(check-set-changed\)/);
+    assert.doesNotMatch(stdout, /INJECTED/);
+  });
+
+  scenario('a turn in one worktree leaves a run in another alone', {}, async (p) => {
+    const { file, check } = countedCheck(p, 2500);
+    p.addTask(specOf('t', [check], { branch: 'feat/x' }));
+    const tree = new Project(path.join(path.dirname(p.dir), 'tree'));
+    p.git('worktree', 'add', '-q', '-b', 'feat/x', tree.dir);
+    tree.write('brief.mjs', '// other code');
+    const manual = p.startVerify('t');
+    const done = new Promise((resolve) => { manual.on('exit', resolve); });
+    await until(() => runs(file) === 1, 'the manual run');
+    await p.hook(TRIGGER);
+    await done;
+    assert.equal(p.receipts('t').find((r) => r.run.trigger === 'manual').status, 'verified');
+    await until(() => finished(p, 't').length === 2, 'the other run');
+  });
+
+  scenario('the hooks run in a CommonJS project', {}, async (p) => {
+    p.write('package.json', '{"type":"commonjs"}');
+    p.addTask({ ...SPECS[TASK], branch: 'main' });
+    const { stdout, code, stderr } = await p.hook(CONTEXT);
+    assert.deepEqual([code, stderr], [0, '']);
+    assert.match(stdout, /no-receipt/);
+  });
+});
+
 describe('A16 init', () => {
   const commands = (settings) => Object.entries(settings.hooks)
     .flatMap(([event, groups]) => groups.flatMap((g) => g.hooks.map((h) => `${event} ${/hh-[\w-]+/.exec(h.command)[0]} ${h.timeout}`)));
@@ -191,6 +240,10 @@ describe('A16 init', () => {
       assert.deepEqual(installed(), ['hh-receipt-context.js', 'hh-verify-trigger.js']);
       assert.equal(await run({}), off, 'the rollback leaves settings.json as it was');
       assert.deepEqual(installed(), []);
+      await run({ receipts: { enabled: true } });
+      p.write('.harness/config.json', '{}');
+      await init(p.dir, ['--force', '--trace-only']);
+      assert.doesNotMatch(p.read('.claude/settings.json'), /hh-(receipt|verify)/, 'trace-only leaves the other prompt hooks alone');
     } finally { p.destroy(); }
   });
 });

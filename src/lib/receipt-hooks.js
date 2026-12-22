@@ -11,28 +11,37 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
-import { branchWorktrees, computeRevision, projectPrefix } from './receipt-revision.js';
+import { branchWorktrees, projectPrefix, tryRevision } from './receipt-revision.js';
 import { isSafeSessionId, resolveStorageKey } from './session-summary.js';
 import { contextBlock, contextLine, viewTask } from './receipt-view.js';
 import { loadApproval, receiptsEnabled, receiptsRoot } from './receipt-store.js';
 
 const CLI = fileURLToPath(new URL('../../bin/harness.js', import.meta.url));
 
-/** [{ branch, projectDir, taskIds }] for every branch that has approved tasks and a worktree. */
-export function boundTasks(projectDir) {
-  if (!receiptsEnabled(projectDir)) return [];
-  const root = receiptsRoot(projectDir);
-  if (!fs.existsSync(root)) return [];
+/** Approved tasks per branch, and tasks whose approval exists but cannot be read. */
+function approvedTasks(root) {
   const byBranch = new Map();
-  for (const taskId of fs.readdirSync(root).filter(isSafeSessionId).sort()) {
-    const branch = loadApproval(path.join(root, taskId))?.branch;
-    if (branch) byBranch.set(branch, [...(byBranch.get(branch) ?? []), taskId]);
+  const broken = [];
+  const names = fs.existsSync(root) ? fs.readdirSync(root).filter(isSafeSessionId).sort() : [];
+  for (const taskId of names) {
+    const dir = path.join(root, taskId);
+    const approval = loadApproval(dir);
+    if (approval?.branch) byBranch.set(approval.branch, [...(byBranch.get(approval.branch) ?? []), taskId]);
+    else if (!approval && fs.existsSync(path.join(dir, 'approval.json'))) broken.push(taskId);
   }
-  if (byBranch.size === 0) return [];
+  return { byBranch, broken };
+}
+
+/** `bound`: one entry per branch that has approved tasks and a worktree. */
+export function boundTasks(projectDir) {
+  if (!receiptsEnabled(projectDir)) return { bound: [], broken: [] };
+  const { byBranch, broken } = approvedTasks(receiptsRoot(projectDir));
+  if (byBranch.size === 0) return { bound: [], broken };
   const prefix = projectPrefix(projectDir);
-  return branchWorktrees(projectDir)
+  const bound = branchWorktrees(projectDir)
     .filter(({ branch }) => byBranch.has(branch))
-    .map(({ branch, root: tree }) => ({ branch, projectDir: path.join(tree, prefix), taskIds: byBranch.get(branch) }));
+    .map(({ branch, root }) => ({ branch, projectDir: path.join(root, prefix), taskIds: byBranch.get(branch) }));
+  return { bound, broken };
 }
 
 /** Start one detached `verify` per bound task and return. The run decides for
@@ -40,10 +49,11 @@ export function boundTasks(projectDir) {
 export function startBoundRuns(projectDir, { client, sessionId }) {
   const session = isSafeSessionId(sessionId) ? ['--session', resolveStorageKey(client, sessionId)] : [];
   const started = [];
-  for (const bound of boundTasks(projectDir)) {
-    for (const taskId of bound.taskIds) {
-      const args = [CLI, 'verify', taskId, '--project', bound.projectDir, '--trigger', 'stop', '--log-project', projectDir, ...session];
-      const child = spawn(process.execPath, args, { cwd: bound.projectDir, detached: true, stdio: 'ignore' });
+  for (const { projectDir: tree, taskIds } of boundTasks(projectDir).bound) {
+    if (!fs.existsSync(tree)) continue; // spawn reports a missing cwd as a missing program
+    for (const taskId of taskIds) {
+      const args = [CLI, 'verify', taskId, '--project', tree, '--trigger', 'stop', '--log-project', projectDir, ...session];
+      const child = spawn(process.execPath, args, { cwd: tree, detached: true, stdio: 'ignore' });
       child.on('error', () => { /* no receipt appears, and the task stays unverified */ });
       child.unref();
       started.push(taskId);
@@ -52,18 +62,29 @@ export function startBoundRuns(projectDir, { client, sessionId }) {
   return started;
 }
 
-/** The <task-receipts> text for the next prompt, or '' when there is nothing to say. */
+function taskLine(tree, taskId, revision) {
+  try {
+    return contextLine(viewTask(tree, taskId, revision));
+  } catch (err) {
+    const missing = err.message.startsWith('Unknown task');
+    return `${taskId}: UNVERIFIED (${missing ? 'spec-missing' : 'spec-unreadable'})`;
+  }
+}
+
+function branchBlock({ branch, projectDir, taskIds }) {
+  try {
+    const revision = tryRevision(projectDir);
+    return contextBlock(branch, taskIds.map((taskId) => taskLine(projectDir, taskId, revision)));
+  } catch {
+    return contextBlock(branch, taskIds.map((taskId) => `${taskId}: UNVERIFIED (worktree-unreadable)`));
+  }
+}
+
+/** The <task-receipts> text for the next prompt, or '' when there is nothing to
+ *  say. One broken task or worktree never hides the others. */
 export function receiptContext(projectDir) {
-  return boundTasks(projectDir).map(({ branch, projectDir: tree, taskIds }) => {
-    const revision = computeRevision(tree);
-    const lines = taskIds.map((taskId) => {
-      try {
-        return contextLine(viewTask(tree, taskId, revision));
-      } catch (err) {
-        const reason = err.message.startsWith('Unknown task') ? 'spec-missing' : 'spec-or-receipt-unreadable';
-        return `${taskId}: UNVERIFIED (${reason})`;
-      }
-    });
-    return `${contextBlock(branch, lines)}\n`;
-  }).join('');
+  const { bound, broken } = boundTasks(projectDir);
+  const blocks = bound.map(branchBlock);
+  if (broken.length) blocks.push(contextBlock('unknown', broken.map((id) => `${id}: UNVERIFIED (approval-unreadable)`)));
+  return blocks.map((block) => `${block}\n`).join('');
 }

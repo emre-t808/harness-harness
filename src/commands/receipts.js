@@ -18,6 +18,7 @@ import { KNOWN_CLIENTS, isSafeSessionId, resolveStorageKey } from '../lib/sessio
 import { RevisionUnknownError } from '../lib/receipt-revision.js';
 import { describeApproval, guardRefusals, observeGuard, prepareApproval, recordApproval } from '../lib/receipt-approve.js';
 import { UsageError, assertTaskId, receiptFile, receiptsEnabled, taskDir } from '../lib/receipt-store.js';
+import { visible } from '../lib/receipt-redact.js';
 import { verifyTask } from '../lib/receipt-verify.js';
 import { formatRun, formatView, viewTask } from '../lib/receipt-view.js';
 
@@ -48,9 +49,9 @@ function sessionLinks(explicit) {
 }
 
 /** One line per linked session, under the raw id the shell hooks use, for `explain`. */
-function logRun(projectDir, receipt) {
+function logRun(projectDir, receipt, view) {
   const { eventsLogFile } = resolvePaths(projectDir);
-  const outputs = { taskId: receipt.taskId, status: receipt.status, receiptId: receipt.receiptId };
+  const outputs = { taskId: receipt.taskId, status: view.effectiveStatus, runStatus: receipt.status, receiptId: receipt.receiptId };
   const links = receipt.run.sessionLinks.length ? receipt.run.sessionLinks : [null];
   for (const link of links) {
     const session = link ? { session_id: link.slice(link.indexOf('--') + 2) } : {};
@@ -60,6 +61,15 @@ function logRun(projectDir, receipt) {
 
 function harnessVersion() {
   return JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+}
+
+/** The receipt is written by now, so a spec that a check deleted is a status, not an error. */
+function viewAfterRun(projectDir, taskId) {
+  try {
+    return viewTask(projectDir, taskId);
+  } catch {
+    return { effectiveStatus: 'unverified', reasons: ['spec-unreadable'] };
+  }
 }
 
 async function verify(projectDir, args) {
@@ -73,8 +83,9 @@ async function verify(projectDir, args) {
     harnessVersion: harnessVersion(),
   });
   if (!receipt) return console.log(`Task ${taskId}: this revision already has a receipt or a run in progress.`);
-  logRun(logProject, receipt);
-  console.log(formatRun(receipt));
+  const view = viewAfterRun(projectDir, taskId);
+  logRun(logProject, receipt, view);
+  console.log(formatRun(receipt, view));
   const file = receiptFile(taskDir(projectDir, taskId), receipt.receiptId);
   return console.log(`  Receipt written: ${path.relative(fs.realpathSync(projectDir), fs.realpathSync(file))}`);
 }
@@ -137,7 +148,8 @@ export async function runReceiptCommand(command, projectDir, args) {
     await COMMANDS[command](projectDir, args);
   } catch (err) {
     const unknownRevision = err instanceof RevisionUnknownError;
-    console.error(unknownRevision ? `revision-unknown: ${err.message}` : err.message);
+    const message = err.message.split('\n').map(visible).join('\n');
+    console.error(unknownRevision ? `revision-unknown: ${message}` : message);
     if (hookProject) logHookFailure(hookProject, args, err);
     process.exitCode = err instanceof UsageError || unknownRevision ? 2 : 1;
   }
