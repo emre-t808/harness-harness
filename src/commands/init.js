@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { resolvePaths } from '../lib/paths.js';
+import { receiptsEnabled } from '../lib/receipt-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const PACKAGE_DIR = path.resolve(path.dirname(__filename), '..', '..');
@@ -35,6 +36,12 @@ const ALL_HOOKS = [
   { src: 'session-summary.js', dest: 'hh-session-summary.js', group: 'trace' },
   { src: 'pre-compact.sh', dest: 'hh-pre-compact.sh', group: 'trace' },
   { src: 'session-end.sh', dest: 'hh-session-end.sh', group: 'trace' },
+];
+
+// Task verification receipts: installed only while receipts.enabled is true.
+const RECEIPT_HOOKS = [
+  { src: 'verify-trigger.js', dest: 'hh-verify-trigger.js', event: 'Stop', timeout: 10 },
+  { src: 'receipt-context.js', dest: 'hh-receipt-context.js', event: 'UserPromptSubmit', timeout: 10 },
 ];
 
 const SLASH_COMMANDS = [
@@ -209,6 +216,8 @@ export async function init(projectDir, flags) {
     console.log('  Assembler: installed as .claude/hooks/hh-assembler.js (built-in fallback)');
   }
 
+  installReceiptHooks(projectDir, paths);
+
   // 8. Update .claude/settings.json with correct matcher group structure
   updateClaudeSettings(paths, traceOnly, replaceMode);
   console.log('  Settings: .claude/settings.json updated with hook entries');
@@ -298,6 +307,33 @@ export async function init(projectDir, flags) {
     console.log('    5. After a few sessions: harness-harness health');
   }
   console.log('');
+}
+
+/** Turning receipts off again removes the two hooks, so `init` is also the rollback. */
+function installReceiptHooks(projectDir, paths) {
+  const enabled = receiptsEnabled(projectDir);
+  for (const hook of RECEIPT_HOOKS) {
+    const dest = path.join(paths.hooksDir, hook.dest);
+    if (enabled) {
+      const template = fs.readFileSync(path.join(TEMPLATES_DIR, 'hooks', hook.src), 'utf8');
+      fs.writeFileSync(dest, template.replaceAll('{{HARNESS_PACKAGE_DIR}}', PACKAGE_DIR), 'utf8');
+    } else {
+      fs.rmSync(dest, { force: true });
+    }
+  }
+  if (enabled) console.log('  Receipts: Stop trigger and prompt status hooks installed');
+}
+
+function registerReceiptHooks(settings, projectDir, relHooksDir, removeHooks) {
+  const enabled = receiptsEnabled(projectDir);
+  for (const { dest, event, timeout } of RECEIPT_HOOKS) {
+    const groups = settings.hooks[event] || [];
+    if (JSON.stringify(groups).includes(dest)) settings.hooks[event] = removeHooks(groups, dest);
+    if (!enabled) continue;
+    settings.hooks[event] = [...(settings.hooks[event] || []), {
+      hooks: [{ type: 'command', command: `node "./${path.join(relHooksDir, dest)}"`, timeout }],
+    }];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -393,7 +429,7 @@ function updateClaudeSettings(paths, traceOnly, replaceMode) {
   if (!settings.hooks) settings.hooks = {};
 
   // Helper: remove existing HH hooks from a matcher group array
-  function removeHHHooks(groups) {
+  function removeHHHooks(groups, marker = 'hh-') {
     if (!Array.isArray(groups)) return [];
     return groups
       .map(group => {
@@ -401,14 +437,14 @@ function updateClaudeSettings(paths, traceOnly, replaceMode) {
         if (group.hooks && Array.isArray(group.hooks)) {
           const filtered = group.hooks.filter(h => {
             const cmd = h.command || h.url || '';
-            return !cmd.includes('hh-');
+            return !cmd.includes(marker);
           });
           if (filtered.length === 0) return null;
           return { ...group, hooks: filtered };
         }
         // Handle flat format (legacy) — skip HH entries
         const cmd = group.command || group.url || '';
-        if (cmd.includes('hh-')) return null;
+        if (cmd.includes(marker)) return null;
         return group;
       })
       .filter(Boolean);
@@ -550,6 +586,8 @@ function updateClaudeSettings(paths, traceOnly, replaceMode) {
       },
     ],
   });
+
+  registerReceiptHooks(settings, paths.projectDir, relHooksDir, removeHHHooks);
 
   // Write settings
   fs.mkdirSync(path.dirname(paths.claudeSettingsFile), { recursive: true });

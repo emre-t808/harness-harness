@@ -22,6 +22,7 @@ const command = args[0];
 const flags = args.slice(1);
 
 const PROJECT_DIR = process.cwd();
+const RECEIPT_COMMANDS = ['task', 'verify', 'receipt'];
 
 function printHelp() {
   console.log(`
@@ -47,6 +48,9 @@ function printHelp() {
     tail              Stream the events.ndjson log (Ctrl-C to exit)
     explain [sid]     Show hook timeline for a session (default: most recent)
     revert [evtid]    List or roll back an autonomous change
+    task approve <id> Approve a task's checks (the owner, in a terminal)
+    verify <id>       Run a task's approved checks and write a receipt
+    receipt <id>      Show a task's receipt status (--json)
 
   Options:
     --dry-run         Preview changes without writing
@@ -73,6 +77,8 @@ async function main() {
   let projectDir;
   if (flags.includes('--project')) {
     projectDir = resolve(flags[flags.indexOf('--project') + 1]);
+  } else if (RECEIPT_COMMANDS.includes(command)) {
+    projectDir = PROJECT_DIR; // a task id may share its name with a folder
   } else {
     // Positional path detection — skip flags[0] (that's a subcommand or plain arg),
     // and require an existing directory to avoid collisions with subcommand names.
@@ -174,6 +180,13 @@ async function main() {
     case 'revert': {
       const { revert } = await import('../src/commands/revert.js');
       await revert(projectDir, flags);
+      break;
+    }
+    case 'task':
+    case 'verify':
+    case 'receipt': {
+      const { runReceiptCommand } = await import('../src/commands/receipts.js');
+      await runReceiptCommand(command, projectDir, flags);
       break;
     }
     default:
