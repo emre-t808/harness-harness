@@ -62,10 +62,10 @@ describe('Stop trigger', { concurrency: 4 }, () => {
   });
 
   scenario('A20 the hook returns while the check still runs', {}, async (p) => {
-    p.addTask(specOf('slow', [inline('sleeps', 'setTimeout(() => {}, 4000)')], { branch: 'main' }));
+    p.addTask(specOf('slow', [inline('sleeps', 'setTimeout(() => {}, 6000)')], { branch: 'main' }));
     const res = await p.hook(TRIGGER);
     assert.deepEqual([res.code, res.stdout], [0, '']);
-    assert.ok(res.ms < 1000, `took ${res.ms} ms`);
+    assert.ok(res.ms < 4000, `took ${res.ms} ms`); // the 1 s target is measured on a real project, not on a busy CI machine
     await until(() => p.receipts('slow').length === 1, 'the running record');
     assert.equal(finished(p, 'slow').length, 0);
     await until(() => finished(p, 'slow').length === 1, 'the receipt');

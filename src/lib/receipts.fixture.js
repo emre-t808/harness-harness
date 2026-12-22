@@ -84,7 +84,18 @@ export class Project {
     return project;
   }
 
-  destroy() { fs.rmSync(path.dirname(this.dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  /** A detached run may still be writing its last line, so the folder can refill while it is removed. */
+  destroy() {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.rmSync(path.dirname(this.dir), { recursive: true, force: true });
+        return;
+      } catch (err) {
+        if (attempt === 20) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      }
+    }
+  }
 
   git(...args) {
     return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
