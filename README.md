@@ -98,6 +98,9 @@ harness-harness analyze
 | `tail` | Stream `.harness/local/events.ndjson` — see hook activity live |
 | `explain [session]` | Reconstruct a session's hook timeline (default: most recent) |
 | `revert [event_id]` | List or roll back an autonomous change |
+| `task approve <id>` | Approve a task's checks (the owner, in a terminal) |
+| `verify <id>` | Run a task's approved checks on this revision and write a receipt |
+| `receipt <id>` | Show a task's receipt status and whether it is still current (`--json`) |
 
 All mutating commands support `--dry-run` to preview changes.
 
@@ -152,6 +155,37 @@ Projects with their own context-assembly script can take over by setting:
 ```
 
 `hh-assembler.js` will exec the configured script with stdin piped through and emit its output. If the delegate fails, falls through to the harness-harness assembler. Useful when you'd otherwise be running two assemblers in parallel and getting two `<harness-context>` blocks per prompt.
+
+## Task Verification Receipts
+
+An agent saying "done, tests pass" is not evidence. A receipt is: checks you approved, run on an identified revision of the code. Opt in with `"receipts": { "enabled": true }` in `.harness/config.json`, then run `init --force` to install the two hooks. It is report-only: nothing blocks, and no exit code reflects a result.
+
+1. Write `.harness/tasks/<taskId>.json`:
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "taskId": "brief-cancellations",
+     "checks": [
+       { "id": "cancelled-removed", "argv": ["node", "check-brief.mjs", "--case", "cancelled"], "timeoutSec": 60 }
+     ],
+     "pins": ["check-brief.mjs"],
+     "branch": "feat/brief-cancellations"
+   }
+   ```
+
+   `pins` are the files that define a check, usually the test and its data: changing one needs a new approval. `branch` is optional. With it, the task is verified after every Claude Code turn, in whichever worktree of the clone has that branch checked out. Without it, only `verify` runs it. A check may also set `cwd`, `required` (default `true`), `env`, `passEnv` (variable names to inherit) and `outputTail` (keep up to 4096 bytes of redacted output).
+
+2. Run `harness-harness task approve brief-cancellations` in your own terminal. It refuses to run inside Claude Code or Codex.
+3. Read the result with `harness-harness receipt brief-cancellations`:
+
+   - `VERIFIED`: every required check passed on exactly this code.
+   - `FAILED`: a required check failed on exactly this code. A later pass on the same code does not clear it.
+   - `UNVERIFIED`: anything else, with the reason: no receipt, stale after an edit, interrupted, not approved, a changed check.
+
+The agent sees the same status at your next prompt, with the failing check ids and commands but never their output. Approvals and receipts live in `.git/harness-receipts/`, shared by the clone's worktrees and never committed.
+
+**Limits.** The approval guard is a deterrent, not a security boundary: an agent runs as the same user as you. Checks run without a sandbox, with your rights. Gitignored files are outside the revision, so pin the ones a check depends on. So are the target of a symlink that points out of the repository, and a file or folder that is created and removed, or renamed away and back, while a check runs. A check that writes to a tracked file proves nothing and ends `inconclusive`; let it write to an ignored folder. To turn it off, remove the setting, run `init --force` again and delete `.git/harness-receipts/`.
 
 ## What Gets Created
 
