@@ -61,6 +61,16 @@ describe('Stop trigger', { concurrency: 4 }, () => {
     assert.match(p.read('.harness/local/events.ndjson'), /"hook":"Verify".*"session_id":"sess-1"/, 'explain finds it in the session\'s project');
   });
 
+  scenario('a worktree removed during its run stays removed', {}, async (p) => {
+    p.addTask({ ...specOf('t', [inline('rm', "require('fs').rmSync(process.cwd(), { recursive: true })")]), branch: 'feat/x' });
+    const tree = path.join(path.dirname(p.dir), 'tree');
+    p.git('worktree', 'add', '-q', '-b', 'feat/x', tree);
+    const { code } = await p.cli(['verify', 't', '--trigger', 'stop', '--log-project', tree], { cwd: tree });
+    assert.equal(fs.existsSync(tree), false, 'the event log must not bring the folder back');
+    assert.equal(p.receipts('t')[0].status, 'unverified', 'the receipt is in the clone, so it survives');
+    assert.equal(code, 0);
+  });
+
   scenario('A20 the hook returns while the check still runs', {}, async (p) => {
     p.addTask(specOf('slow', [inline('sleeps', 'setTimeout(() => {}, 6000)')], { branch: 'main' }));
     const res = await p.hook(TRIGGER);

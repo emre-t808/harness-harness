@@ -48,14 +48,19 @@ function sessionLinks(explicit) {
   return fromEnv.filter(([, id]) => isSafeSessionId(id)).map(([client, id]) => resolveStorageKey(client, id));
 }
 
+/** A detached run can outlive its worktree. Writing the log would bring the removed folder back. */
+function logTo(projectDir, fields) {
+  const { eventsLogFile } = resolvePaths(projectDir);
+  if (fs.existsSync(path.join(projectDir, '.harness'))) logEvent(eventsLogFile, fields);
+}
+
 /** One line per linked session, under the raw id the shell hooks use, for `explain`. */
 function logRun(projectDir, receipt, view) {
-  const { eventsLogFile } = resolvePaths(projectDir);
   const outputs = { taskId: receipt.taskId, status: view.effectiveStatus, runStatus: receipt.status, receiptId: receipt.receiptId };
   const links = receipt.run.sessionLinks.length ? receipt.run.sessionLinks : [null];
   for (const link of links) {
     const session = link ? { session_id: link.slice(link.indexOf('--') + 2) } : {};
-    logEvent(eventsLogFile, { hook: 'Verify', handler: 'verify', phase: 'end', ...session, outputs });
+    logTo(projectDir, { hook: 'Verify', handler: 'verify', phase: 'end', ...session, outputs });
   }
 }
 
@@ -86,8 +91,9 @@ async function verify(projectDir, args) {
   const view = viewAfterRun(projectDir, taskId);
   logRun(logProject, receipt, view);
   console.log(formatRun(receipt, view));
+  if (!fs.existsSync(projectDir)) return; // removed during the run; the receipt is in the clone's git folder
   const file = receiptFile(taskDir(projectDir, taskId), receipt.receiptId);
-  return console.log(`  Receipt written: ${path.relative(fs.realpathSync(projectDir), fs.realpathSync(file))}`);
+  console.log(`  Receipt written: ${path.relative(fs.realpathSync(projectDir), fs.realpathSync(file))}`);
 }
 
 function receipt(projectDir, args) {
@@ -131,7 +137,7 @@ const COMMANDS = { task, verify, receipt };
 
 /** A run started by the Stop hook has no terminal, so its failure goes to the event log. */
 function logHookFailure(hookProject, args, err) {
-  logEvent(resolvePaths(hookProject).eventsLogFile, {
+  logTo(hookProject, {
     hook: 'Verify', handler: 'verify', phase: 'error', step: args[0], error: err.message, fatal: false,
   });
 }
