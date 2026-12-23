@@ -23,6 +23,10 @@ import { receiptsEnabled } from '../lib/receipt-store.js';
 const __filename = fileURLToPath(import.meta.url);
 const PACKAGE_DIR = path.resolve(path.dirname(__filename), '..', '..');
 const TEMPLATES_DIR = path.join(PACKAGE_DIR, 'templates');
+const PACKAGE_VERSION = JSON.parse(fs.readFileSync(path.join(PACKAGE_DIR, 'package.json'), 'utf8')).version;
+
+// init installs into .claude/ only, so every hook it writes serves this client.
+const CLIENT = 'claude';
 
 // All hook templates with their metadata
 const ALL_HOOKS = [
@@ -159,7 +163,8 @@ export async function init(projectDir, flags) {
     // Substitute template variables
     const content = srcContent
       .replace(/\{\{PROJECT_DIR\}\}/g, projectDir)
-      .replace(/\{\{HARNESS_PACKAGE_DIR\}\}/g, PACKAGE_DIR);
+      .replace(/\{\{HARNESS_PACKAGE_DIR\}\}/g, PACKAGE_DIR)
+      .replaceAll('{{HH_CLIENT}}', CLIENT);
     const destPath = path.join(paths.hooksDir, hook.dest);
     fs.writeFileSync(destPath, content, 'utf8');
     if (hook.dest.endsWith('.sh')) {
@@ -207,7 +212,8 @@ export async function init(projectDir, flags) {
   // 7. Install assembler (only in full/merge/replace mode)
   if (!traceOnly) {
     const assemblerSrc = path.join(PACKAGE_DIR, 'src', 'lib', 'context-assembler.js').replace(/\\/g, '/');
-    fs.writeFileSync(path.join(paths.hooksDir, 'hh-assembler.js'), buildAssemblerWrapper(assemblerSrc), 'utf8');
+    const wrapper = buildAssemblerWrapper(assemblerSrc).replaceAll('{{HH_CLIENT}}', CLIENT);
+    fs.writeFileSync(path.join(paths.hooksDir, 'hh-assembler.js'), wrapper, 'utf8');
     // Single-writer refactor: earlier versions installed a parallel
     // assembler-fallback.sh whose stale-marker check raced the assembler on
     // every prompt. The wrapper now emits its own fallback; remove any copy a
@@ -239,7 +245,7 @@ export async function init(projectDir, flags) {
   if (!localOnly) {
     if (!fs.existsSync(paths.configFile)) {
       const config = {
-        version: '0.2.0',
+        version: PACKAGE_VERSION,
         projectDir,
         budgetTokens: 130000,
         customIntents: [],

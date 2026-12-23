@@ -18,12 +18,12 @@
 
   const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const ASSEMBLER_SRC = '__ASSEMBLER_SRC__';
-  // Client identity, for the delegate only. The rendered shell hooks key the
-  // session dir, trace and manifest pointer as <client>--<id>; a delegate that
+  // Client identity, for the assembler only. The rendered shell hooks key the
+  // session dir, trace and manifest pointer as <client>--<id>; an assembler that
   // keyed by the raw id would lose the session's state.md and score every
   // rule reference as []. Never a settings.json env: that also reaches the
   // session's Bash tool. Left unrendered or unknown, it passes nothing and
-  // the delegate keeps the legacy raw-id layout, as the shell hooks do.
+  // the assembler keeps the legacy raw-id layout, as the shell hooks do.
   const CLIENT = process.env.HH_CLIENT || '{{HH_CLIENT}}';
   const KNOWN_CLIENTS = ['claude', 'codex'];
 
@@ -130,7 +130,7 @@ Details: .harness/local/events.ndjson (handler "hh-assembler.js", phase "error")
     return;
   }
   try {
-    await m.main(projectDir);
+    await m.main(projectDir, { client: CLIENT });
   } catch (err) {
     failures.push(`native assembler threw: ${err.message}`);
     emitFallback(failures);
