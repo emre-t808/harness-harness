@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [20, 22, 24]
+        include:
+          # The hooks are shell scripts, and BSD and GNU tools differ.
+          - os: macos-latest
+            node: 24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
+
+  # The tests run from the checkout, so they cannot see a file missing from "files" in
+  # package.json. This installs what npm would publish and scaffolds a project with it.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Pack, install and init in an empty project
+        run: |
+          tarball="$PWD/$(npm pack --silent)"
+          mkdir "$RUNNER_TEMP/project" && cd "$RUNNER_TEMP/project"
+          git init --quiet && npm init --yes > /dev/null
+          npm install "$tarball"
+          npx --no-install harness-harness --version
+          npx --no-install harness-harness init
+          test -f .harness/config.json
+          test -f .claude/settings.json
+          test -f .claude/hooks/hh-assembler.js
+
+  # The one check that main requires, so the jobs above can change without touching the ruleset.
+  # `always()` matters: without it a failed job skips this one, and GitHub counts skipped as passed.
+  ci:
+    if: always()
+    needs: [test, lint, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
