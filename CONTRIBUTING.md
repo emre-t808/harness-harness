@@ -15,7 +15,7 @@ Changes reach `main` through a pull request. Direct pushes and force-pushes are 
 4. Add a line under "Unreleased" in [CHANGELOG.md](./CHANGELOG.md) if users will notice the change.
 5. Open a pull request against `main` and say what changes and why.
 
-The `ci` check must pass before a pull request can be merged. On your first pull request, CI starts
+The `ci` check must pass, and only the owner ([@emre-t808](https://github.com/emre-t808)) approves and merges. On your first pull request, CI starts
 after a maintainer approves the run.
 
 For a larger change, open an issue first so we can agree on the approach.

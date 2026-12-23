@@ -128,14 +128,16 @@ A session whose hook crashed shows up as an `orphan` entry — a `start` record 
 
 ## Autonomous Rule Management
 
-After every weekly analysis, the harness can move rules between `must-load`, `load-if-budget`, and `skip` slots without human review. Three gates protect against false positives:
+The daily check can move rules between `must-load`, `load-if-budget`, and `skip` slots. By default it runs in shadow mode: it evaluates the gates below and logs what it would do, and changes no route.
 
 | Gate | Promotion | Demotion |
 |------|-----------|----------|
-| Stability | rated above threshold for ≥ 3 weekly runs | — |
+| Stability | rated above threshold for ≥ 3 completed calendar weeks | — |
 | Sample size | ≥ 5 sessions injected | ≥ 5 sessions on the same route |
-| Score | mean + 0.5σ Elo (or `weeks_above_threshold ≥ 3`) | average score = 0 |
+| Score | mean + 0.5σ Elo | average score = 0, and `autonomy.autoDemote: true` |
 | Cool-down | same rule cannot move more than once per 7 days | same |
+
+To let it change routes, set `{ "autonomy": { "enabled": true, "mode": "apply" } }` in `.harness/config.json`. It also needs an evidence store (`harness-harness migrate-evidence --apply`) and a valid `.harness/local/reliability-readiness.json`. No command writes that file yet, so for now the daily check only logs.
 
 Every auto-application snapshots the affected route configs into `.harness/local/reverts/` and writes a `decision` event. To roll back any change:
 
@@ -144,7 +146,7 @@ harness-harness revert                    # list available reverts
 harness-harness revert auto_<ts>_<rule>   # restore a specific snapshot
 ```
 
-To disable: `{ "autonomy": { "enabled": false } }` in `.harness/config.json`.
+To turn off shadow mode as well: `{ "autonomy": { "enabled": false } }`.
 
 ## Delegate Assembler
 
@@ -154,7 +156,7 @@ Projects with their own context-assembly script can take over by setting:
 { "assembler": { "delegate": "scripts/my-assembler.js" } }
 ```
 
-`hh-assembler.js` will exec the configured script with stdin piped through and emit its output. If the delegate fails, falls through to the harness-harness assembler. Useful when you'd otherwise be running two assemblers in parallel and getting two `<harness-context>` blocks per prompt.
+`hh-assembler.js` will exec the configured script with stdin piped through and emit its output. If the delegate fails, the hook injects a short notice with the cause instead. Useful when you'd otherwise be running two assemblers in parallel and getting two `<harness-context>` blocks per prompt.
 
 ## Task Verification Receipts
 
@@ -295,7 +297,7 @@ Every rule injected into Claude's context is scored at session end:
 Over time, these scores drive automatic optimization:
 - Rules scoring >0.75 everywhere → promoted to Identity layer
 - Rules scoring <0.10 in a route → proposed for demotion to Skip
-- "Load If Budget Allows" items → auto-reordered by score (no approval needed)
+- "Load If Budget Allows" items → reordered by score when you run `analyze`
 
 ## The Self-Improvement Loop
 
@@ -314,7 +316,7 @@ Over time, these scores drive automatic optimization:
 
 **Safety guarantees:**
 - Rules with "prevented-mistake" evidence are never proposed for demotion
-- Only reordering is auto-applied; promotions/demotions require your approval
+- Promotions and demotions require your approval unless you opt in to apply mode; `analyze` reorders "Load If Budget Allows" items itself
 - All changes are committed to git with full history
 - `--dry-run` flag on every mutating command
 
