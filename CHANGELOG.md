@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+## 0.5.1 (2026-12-23)
+
+The prompt hook works on Linux, and automatic rule changes are now opt-in.
+
+### Upgrade from 0.5.0
+
+1. Update the package: `npm install -g harness-harness@0.5.1`, or without `-g` if it is a project dependency.
+2. In each project, run `harness-harness init --force`. It replaces the installed hooks and keeps your routes, config, memory and own hooks. Step 1 alone fixes the prompt hook on Linux; this step brings the other hook fixes and the JSON session summaries that the new scoring reads.
+3. New trace files are named `claude--<id>`. Older ones stay readable.
+4. If you use a delegate assembler, it now receives `HH_CLIENT=claude`. Key its manifest pointer as `claude--<id>`, and stamp each manifest with `generated_at`.
+
+### Changed
+
+- **The daily check no longer changes routes on its own.** In 0.5.0 it could promote, demote and reorder rules by default. It now runs in shadow mode: it evaluates every gate and logs the decision, and writes no route. Changing routes needs `"autonomy": { "enabled": true, "mode": "apply" }`, an evidence store (`migrate-evidence --apply`) and a valid `.harness/local/reliability-readiness.json`. No command writes that file yet, so in practice 0.5.1 only logs. Automatic demotion also needs `"autoDemote": true`. `analyze` and `apply`, which you run yourself, still write.
+- **The daily check no longer adds proposals to `route-overrides.md`.** One project had 784 pending and none approved after 60 days. Set `"proposals": { "generate": true }` to turn it back on. `analyze` still records proposals.
+- **Promotion counts completed calendar weeks**, not analysis runs, so running the analysis more often no longer makes a rule look stable.
+
 ### Added
 
+- **New config keys.** `protectedRules` lists rules that are never proposed for demotion. `routesDir` names the folder your routes live in, if it is not `.harness/routes`.
 - **Task verification receipts (opt-in, report-only).** `task approve`, `verify` and `receipt` record whether owner-approved checks pass on an identified revision (HEAD plus a hash of every non-ignored change). With `receipts.enabled`, `init` also installs a Stop hook that starts `verify` in the background for tasks bound to a branch checked out in any worktree of the clone, and a UserPromptSubmit hook that shows the agent the status, failing check ids and argv, never output. Off by default: `settings.json`, the installed hooks and `init`'s output are then unchanged. Receipts never feed rule scores, ratings or routes. See "Task Verification Receipts" in the README.
 - **`expect.content_excludes`: a rule can forbid text (OI-R91).** The rule is `violated` when any triggered `Write`/`Edit` contains the pattern (case-insensitive, first 2 KB), and `behavioral-compliance` (0.5) when every recorded write is clean. `content_includes` passes as soon as one write matches, so a forbidden phrase could not be expressed with it: one clean file hid a bad one. No existing signal scores differently, so the label stays `behavioral-v3`.
 - **Applicability + violation semantics in behavioral scoring** (`src/lib/rule-scoring.js`). A rule that declares `behavioral_signals` but whose triggers never fired now scores `null` with evidence `not-applicable` instead of `0.0`/`ignored` — downstream `parseSummary`'s numeric row regex intentionally skips `n/a` rows, so never-applicable sessions no longer feed false-negative zeros into Elo ratings and the promotion gate. New evidence states: `violated` (0.0 — an `expect.absent` trigger fired, or a `file_not_modified` guard was breached; trumps all positive evidence including explicit references) and `applicable-unmet` (0.0 — a trigger fired but no expectation was met; honest zero, distinguishable from "never applicable"). New signal schema fields: `trigger.tool_glob` (glob-match the tool name, e.g. `mcp__*{Google,google}*`), `trigger.input_regex` (regex on `input_summary`, e.g. `\bgws\b` on Bash commands), `expect.absent: true` (trigger firing IS the violation), `expect.present: true` (trigger firing IS the compliance), `expect.applicable_only: true` (trigger marks applicability only). Context: `scoreRuleCompliance` had zero callers since Phase 7/8 shipped; the Happiness install found 880 injections of one rule scoring 0.00 because only literal rule-ID citations counted. Follow-up (not in this change): port the `templates/hooks/session-summary.js` template to call `scoreRuleCompliance` so fresh installs get behavioral scoring without a hand-wired hook.
@@ -11,12 +29,14 @@
 ### Fixed
 
 - **The native assembler reads its input on Linux.** It opened `/dev/stdin` by path, which fails on Linux when stdin is a socket, as it is under a Node parent process. `hh-assembler.js` then exited 1 with no message and injected nothing. It now reads file descriptor 0. 0.5.0 has this bug. Projects with a delegate assembler were not affected.
+- **A demotion needs evidence from the route it changes**: at least 3 sessions there. It used to count sessions from every route.
+- **Promoting or demoting a rule keeps its text.** The rule line used to be replaced by a status note, which deleted the rule.
+- **`apply`, `health` and the session start message read the file `analyze` writes.** They looked at the shared overrides file and reported no proposals.
 - **`npm test` runs on Node 20**, which `engines` supports. `node --test` accepts a glob only from Node 21.
 - **A plain `init` records sessions again (#22).** `init` left `{{HH_CLIENT}}` unrendered, so the Stop hook skipped every summary (`invalid-identity-or-client`), and the native assembler never wrote the per-session manifest pointer `trace-capture.sh` reads, so no rule was credited to a session. Neither is in 0.5.0. `init` now renders `claude` into the hooks it installs, and the native assembler writes the pointer.
 - **The native assembler uses the payload's `session_id` (#22).** It read only `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks, so every prompt got a new `session-<timestamp>` manifest and the "Session Restored" block. It now keys the session as the other hooks do.
 - **Text the editor adds to a prompt no longer picks the route (#22).** `<browser_instruction>`, `<system-reminder>` and `<ide_*>` blocks are removed before intent classification and the error-keyword check.
 - **`init` writes the package version into `.harness/config.json`**, not `0.2.0` (#22).
-- **To upgrade an install made from `main`,** run `harness-harness init --force`. Trace files are then named `claude--<id>`; older ones stay readable. A delegate assembler now receives `HH_CLIENT=claude` and should key its manifest pointer as `claude--<id>`.
 - **Behaviour decides a rule with signals; scorer `behavioral-v3` (OI-R78, D186).** A cited rule with signals used to score 1.0 `referenced` although none of its checks fired, and a fired but unmet check scored 1.0 when cited. For a rule with signals a citation now only lifts a behavioural result (1.5 vs 0.5); with no fired check it is `not-applicable`, a fired unmet check is `applicable-unmet` 0.0, and `prevented-mistake` needs a fired check. Rules without signals keep `referenced` 1.0. `SCORER_VERSION` is `behavioral-v3`: the evidence store makes an observation from any other scorer `report-only` (`older-scorer-version`), the daily pipeline re-derives stored eligibility before rebuilding ratings, and readiness built on an older scorer is not ready with a named reason (OI-R79).
 - **A rule whose only signals are `applicable_only` is scored like a rule without signals (OI-R81, D193).** Such a signal says when a rule applies but declares no behaviour, so under D186 the rule could only score `applicable-unmet` 0.0 or `not-applicable` and its rating could only fall. It now scores `referenced` 1.0 when cited and `ignored` 0.0 otherwise. A rule with any other signal is still scored by behaviour. The label stays `behavioral-v3`: only one session's sidecar had been scored under v3 when this landed, and its sidecar is rewritten at every turn.
 - **`apply` keeps colon route names in budget changes (OI-R64).** `- coding:meta: utilization …` parsed as route `coding` and was skipped. The route now ends at the last `: ` before `utilization`.
