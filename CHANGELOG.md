@@ -10,6 +10,8 @@
 
 ### Fixed
 
+- **The native assembler reads its input on Linux.** It opened `/dev/stdin` by path, which fails on Linux when stdin is a socket, as it is under a Node parent process. `hh-assembler.js` then exited 1 with no message and injected nothing. It now reads file descriptor 0. 0.5.0 has this bug. Projects with a delegate assembler were not affected.
+- **`npm test` runs on Node 20**, which `engines` supports. `node --test` accepts a glob only from Node 21.
 - **A plain `init` records sessions again (#22).** `init` left `{{HH_CLIENT}}` unrendered, so the Stop hook skipped every summary (`invalid-identity-or-client`), and the native assembler never wrote the per-session manifest pointer `trace-capture.sh` reads, so no rule was credited to a session. Neither is in 0.5.0. `init` now renders `claude` into the hooks it installs, and the native assembler writes the pointer.
 - **The native assembler uses the payload's `session_id` (#22).** It read only `CLAUDE_SESSION_ID`, which Claude Code does not set for hooks, so every prompt got a new `session-<timestamp>` manifest and the "Session Restored" block. It now keys the session as the other hooks do.
 - **Text the editor adds to a prompt no longer picks the route (#22).** `<browser_instruction>`, `<system-reminder>` and `<ide_*>` blocks are removed before intent classification and the error-keyword check.
