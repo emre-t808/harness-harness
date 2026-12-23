@@ -25,6 +25,8 @@ import { parseRulesFromSection } from './rule-parser.js';
 import { loadRuleRegistry, resolveRule } from './rule-registry.js';
 import { readTraceIndex, globalConfigDir } from './federated-index.js';
 import { getDismissedRuleIds } from './dismissed-rules.js';
+import { resolveHookContext } from './hook-context.js';
+import { KNOWN_CLIENTS } from './session-summary.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -228,8 +230,14 @@ export function loadFilesWithinBudget(filePaths, budgetTokens, effectivenessScor
 // Session & Working Memory
 // ---------------------------------------------------------------------------
 
-function getSessionId() {
-  return process.env.CLAUDE_SESSION_ID || `session-${Date.now()}`;
+// The key the trace and Stop hooks use for the same session: <client>--<id>, or the
+// raw id when the client is unknown. Without a usable identity each prompt stands alone.
+function resolveSessionKey(payload, client, projectDir) {
+  const known = KNOWN_CLIENTS.includes(client);
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };
+  const context = resolveHookContext(payload, env, known ? client : KNOWN_CLIENTS[0]);
+  if (!context.ok) return `session-${Date.now()}`;
+  return known ? context.storageKey : context.sessionId;
 }
 
 export function findActiveSession(paths) {
@@ -420,9 +428,10 @@ function buildCrossRepoRules(intent, localRules, projectDir) {
  * @param {object} paths - From resolvePaths()
  * @param {string} [userMessage]
  * @param {Record<string, string[]>} [fileToRules] - Optional file→rule mapping
+ * @param {string} [sessionId] - Session key; defaults to the environment's session
  */
-export function assembleContext(intent, route, paths, userMessage = '', fileToRules = {}) {
-  const sessionId = getSessionId();
+export function assembleContext(intent, route, paths, userMessage = '', fileToRules = {},
+  sessionId = resolveSessionKey(null, null, paths.projectDir)) {
   const effectivenessScores = loadEffectivenessScores(paths);
 
   const slotBudget = {
@@ -615,7 +624,20 @@ export function assembleContext(intent, route, paths, userMessage = '', fileToRu
 // Main (when run as hook via stdin)
 // ---------------------------------------------------------------------------
 
-export async function main(projectDir) {
+// Blocks a client puts around the typed text. Their words are not the person's, so
+// they must not pick the route or trigger the error check.
+const INJECTED_BLOCKS = /<(browser_instruction|system-reminder|ide_\w+)>[\s\S]*?<\/\1>/g;
+
+// trace-capture.sh reads the pointer of its own session, so two open sessions
+// never credit each other's rules.
+function writeManifestPointers(cacheDir, sessionKey, manifestPath) {
+  const pointerDir = join(cacheDir, 'manifest-pointers');
+  mkdirSync(pointerDir, { recursive: true });
+  writeFileSync(join(pointerDir, `${sessionKey}.path`), manifestPath);
+  writeFileSync(join(cacheDir, 'current-manifest-path'), manifestPath);
+}
+
+export async function main(projectDir, { client = process.env.HH_CLIENT } = {}) {
   const paths = resolvePaths(projectDir);
   let input = '';
 
@@ -626,12 +648,15 @@ export async function main(projectDir) {
   }
 
   let message = input;
+  let payload = null;
   try {
     const parsed = JSON.parse(input);
+    payload = parsed;
     if (parsed.prompt) message = parsed.prompt;
   } catch { /* raw text */ }
 
   if (!message || !message.trim()) process.exit(1);
+  message = message.replace(INJECTED_BLOCKS, '');
 
   // Load config with team/developer merge
   let customIntents = [];
@@ -651,7 +676,8 @@ export async function main(projectDir) {
   const intent = classifyIntent(message, customIntents);
   const route = loadRouteConfig(intent, paths);
   const fileToRules = fileToRulesConfig;
-  const output = assembleContext(intent, route, paths, message, fileToRules);
+  const sessionKey = resolveSessionKey(payload, client, paths.projectDir);
+  const output = assembleContext(intent, route, paths, message, fileToRules, sessionKey);
   process.stdout.write(output);
 
   // Write manifest
@@ -667,8 +693,7 @@ export async function main(projectDir) {
       // Write pointer so trace-capture hook can find the current manifest
       const cacheDir = process.env.XDG_RUNTIME_DIR
         || join(process.env.HOME || '/tmp', '.cache', 'harness-harness');
-      try { mkdirSync(cacheDir, { recursive: true }); } catch { /* exists */ }
-      writeFileSync(join(cacheDir, 'current-manifest-path'), manifestPath);
+      writeManifestPointers(cacheDir, manifest.session, manifestPath);
     } catch { /* non-fatal */ }
   }
 

@@ -27,7 +27,7 @@ function installWrapper(assemblerSrc, client = null) {
   fs.mkdirSync(hooksDir, { recursive: true });
   const hookPath = path.join(hooksDir, 'hh-assembler.js');
   let wrapper = buildAssemblerWrapper(assemblerSrc);
-  // A project-local installer renders the client into the wrapper; init leaves it.
+  // init and project-local installers render the client into the wrapper they write.
   if (client) wrapper = wrapper.replaceAll("'{{HH_CLIENT}}'", `'${client}'`);
   fs.writeFileSync(hookPath, wrapper);
   return hookPath;
