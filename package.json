@@ -25,8 +25,8 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test 'src/**/*.test.js'",
-    "lint": "echo 'No linter configured yet'"
+    "test": "node --test $(find src -name '*.test.js') && bash templates/hooks/trace-capture.test.sh",
+    "lint": "eslint ."
   },
   "keywords": [
     "claude-code",
@@ -49,5 +49,10 @@
   },
   "engines": {
     "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   }
 }

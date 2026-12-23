@@ -642,7 +642,8 @@ export async function main(projectDir, { client = process.env.HH_CLIENT } = {}) 
   let input = '';
 
   try {
-    input = readFileSync('/dev/stdin', 'utf8');
+    // fd 0, not '/dev/stdin': on Linux a socket stdin cannot be opened by path (ENXIO).
+    input = readFileSync(0, 'utf8');
   } catch {
     process.exit(1);
   }
