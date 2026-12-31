@@ -37,7 +37,10 @@
     "self-improving",
     "agentic"
   ],
-  "author": "Emre Tuncbilek",
+  "author": {
+    "name": "Emre Tuncbilek",
+    "url": "https://emretuncbilek.com"
+  },
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",

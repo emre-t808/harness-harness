@@ -402,6 +402,10 @@ Developer overrides are gitignored. No PR needed, no team impact.
 3. If a proposal benefits the team, edit the shared route in `.harness/routes/`
 4. Open a PR for team review
 
+## Author
+
+Built by **Emre Tuncbilek**, a people and culture leader who builds, based in London, United Kingdom. More at [emretuncbilek.com](https://emretuncbilek.com) and [LinkedIn](https://www.linkedin.com/in/emretuncbilek).
+
 ## License
 
 Business Source License 1.1 — Free for personal and non-commercial use. Commercial use requires a license. Converts to Apache 2.0 on April 1, 2029.
